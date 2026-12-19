@@ -1,0 +1,2143 @@
+:root {
+	color-scheme: light;
+	--background: #fbfbfa;
+	--surface: #f1f1ef;
+	--raised: #ffffff;
+	--border: #e2e1dd;
+	--text: #1f1f1c;
+	--muted-text: #76756f;
+	--accent-indigo: #4f5bd5;
+	--accent-blue: #2a6fd6;
+	--accent-teal: #0f8377;
+	--accent-green: #2f8a4a;
+	--accent-orange: #d35f0b;
+	--accent-rose: #cc3f6a;
+	--accent-violet: #8447d1;
+	--accent: var(--accent-indigo);
+	--on-accent: #ffffff;
+	--success: #2e9d5b;
+	--warning: #c98a12;
+	--danger: #cf3f36;
+	--info: #2f7fd1;
+	--code-comment: #84847b;
+	--code-string: #25784a;
+	--code-number: #a85a00;
+	--code-keyword: #7b3fc4;
+	--code-function: #2360c4;
+	--code-type: #0b7880;
+	--removed-background: #fbe6e3;
+	--added-background: #e2f4e6;
+	--shadow: 0 1px 2px rgb(0 0 0 / 6%), 0 4px 16px rgb(0 0 0 / 6%);
+	--modal-shadow: 0 10px 40px rgb(0 0 0 / 22%);
+	--column-width: 780px;
+	--monospace: ui-monospace, "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", monospace;
+}
+
+:root[data-theme="dark"] {
+	color-scheme: dark;
+	--background: #151517;
+	--surface: #1e1e22;
+	--raised: #232328;
+	--border: #303036;
+	--text: #e6e5e1;
+	--muted-text: #8d8c87;
+	--accent-indigo: #8c96ff;
+	--accent-blue: #74a9ff;
+	--accent-teal: #4fcfc0;
+	--accent-green: #6fcf8a;
+	--accent-orange: #ff9452;
+	--accent-rose: #ff8fb0;
+	--accent-violet: #bb93ff;
+	--on-accent: #121216;
+	--success: #56c283;
+	--warning: #e0aa3e;
+	--danger: #f0776d;
+	--info: #6cb2f5;
+	--code-comment: #85857e;
+	--code-string: #8fd19e;
+	--code-number: #e8a86b;
+	--code-keyword: #c59cf5;
+	--code-function: #7fb2ff;
+	--code-type: #5fd0d6;
+	--removed-background: #3d2224;
+	--added-background: #1d3526;
+	--shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 6px 20px rgb(0 0 0 / 30%);
+	--modal-shadow: 0 10px 40px rgb(0 0 0 / 60%);
+}
+
+* {
+	box-sizing: border-box;
+}
+
+/* Hidden means hidden, whatever display a rule gives the element. */
+[hidden] {
+	display: none !important;
+}
+
+body {
+	margin: 0;
+	height: 100vh;
+	display: flex;
+	flex-direction: column;
+	background: var(--background);
+	color: var(--text);
+	font: 15px/1.6 system-ui, sans-serif;
+}
+
+/* The accent the user chose; the palettes above say what each one is in
+   the light and in the dark theme. */
+:root[data-accent="blue"] { --accent: var(--accent-blue); }
+:root[data-accent="teal"] { --accent: var(--accent-teal); }
+:root[data-accent="green"] { --accent: var(--accent-green); }
+:root[data-accent="orange"] { --accent: var(--accent-orange); }
+:root[data-accent="rose"] { --accent: var(--accent-rose); }
+:root[data-accent="violet"] { --accent: var(--accent-violet); }
+
+pre {
+	margin: 8px 0;
+	padding: 10px 12px;
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	font: 13px/1.5 var(--monospace);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+/* Every button is a pill, whatever its size or colour. */
+button {
+	padding: 5px 16px;
+	background: var(--accent);
+	color: var(--on-accent);
+	border: 1px solid transparent;
+	border-radius: 999px;
+	font: inherit;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+button.secondary {
+	background: transparent;
+	color: var(--text);
+	border-color: var(--border);
+}
+
+button:hover:not(:disabled) {
+	filter: brightness(1.08);
+}
+
+button.secondary:hover:not(:disabled) {
+	filter: none;
+	background: var(--surface);
+}
+
+button:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+button:focus-visible,
+.toggle input:focus-visible + span {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
+}
+
+/* Buttons without a fill or a border: a menu's items, the settings tabs,
+   the modals' close and the red Remove and trash buttons. Pointed at, they
+   take a tint instead of brightening. */
+button:is(.menu-item, .modal-close, .remove-button, .trash-button),
+#settings-tabs button {
+	background: transparent;
+	border-color: transparent;
+}
+
+button:is(.menu-item, .modal-close):hover:not(:disabled),
+#settings-tabs button:hover:not(:disabled) {
+	filter: none;
+	color: var(--text);
+	background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+
+button:is(.remove-button, .trash-button):hover:not(:disabled) {
+	filter: none;
+	color: var(--danger);
+	background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+
+/* Forget, Deny and other buttons that take something back: red. */
+button.danger-button {
+	color: var(--danger);
+	border-color: var(--danger);
+}
+
+button.danger-button:hover:not(:disabled),
+button.menu-item.danger-item:hover:not(:disabled) {
+	filter: none;
+	color: var(--on-accent);
+	background: var(--danger);
+}
+
+/* One line of text, cut short with an ellipsis when it does not fit. */
+#model-tag,
+#menu-tag,
+#model-panel .details-row span:last-child,
+#project-path,
+#file-viewer-title,
+.tool-meta,
+.tool-summary {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+/* Small grey text: states, notes and labels. */
+.row-state,
+.note,
+.field-label,
+.prompt-source {
+	color: var(--muted-text);
+	font-size: 12px;
+}
+
+/* What went wrong, in red, beside what it is about. */
+.problem-line,
+.row-problem,
+.tool-call[data-status="failed"] .tool-meta {
+	color: var(--danger);
+	font-size: 12px;
+}
+
+/* A line between groups. */
+.menu-separator,
+.tabs-separator,
+.answer hr {
+	border: none;
+	border-top: 1px solid var(--border);
+}
+
+/* The status dots on a state, a tab or a tag. */
+.row-state::before,
+#settings-tag[data-state]::before,
+#menu-tag[data-attention]::before,
+#mcp-tag[data-state="waiting"]::after,
+#mcp-tag[data-state="failed"]::after,
+#skills-tag[data-state="failed"]::after {
+	content: "";
+	display: inline-block;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+}
+
+/* Fields to type in, and the text a modal shows read-only in their place. */
+.field input,
+.field textarea,
+#waiting-server input,
+#instructions-text,
+.prompt-text,
+.trust-text {
+	padding: 6px 10px;
+	background: var(--background);
+	color: var(--text);
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	font: 12px/1.5 var(--monospace);
+	resize: vertical;
+}
+
+#instructions-text,
+.prompt-text,
+.trust-text {
+	padding: 8px 10px;
+}
+
+/* Rows of controls side by side. */
+.panel-row-heading,
+.page-actions,
+.mcp-kind,
+.mcp-option,
+.mcp-tool {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+#mode-choices,
+#accent-choices,
+.prompt-choices {
+	display: flex;
+	gap: 6px;
+}
+
+/* What their popups and buttons are placed against. */
+#model,
+#effort,
+#session,
+#context-usage,
+#menu,
+.code-block,
+.result-block {
+	position: relative;
+}
+
+/* The main column: the input, the folder under it and the trust banner. */
+#composer,
+#project-path,
+#trust-banner {
+	width: min(100% - 40px, var(--column-width));
+	margin-inline: auto;
+}
+
+/* Raised cards: popups, notifications, tool calls, the summary card and the
+   input. Those that float cast a shadow; those that report take an accent
+   edge. */
+.popup,
+.notification,
+.tool-call,
+.summary-card,
+#composer {
+	background: var(--raised);
+	border: 1px solid var(--border);
+	border-radius: 8px;
+}
+
+.popup,
+.notification,
+#composer {
+	box-shadow: var(--shadow);
+}
+
+.notification,
+.summary-card {
+	border-left: 3px solid var(--accent);
+}
+
+/* Lines of small grey text: the status bar, a turn's footer, the activity
+   line and the compaction note. */
+#status-bar,
+.turn-footer,
+#activity,
+.compaction-note {
+	display: flex;
+	align-items: center;
+	color: var(--muted-text);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+}
+
+/* A label over its value: a form's fields and the trust review's items. */
+.field,
+.trust-item {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+}
+
+/* Pills: the tags, switches and choices. Muted until hovered, in the
+   accent colour while on or chosen. Buttons above do things; pills show
+   or set a state. */
+#session-tag,
+#menu-tag,
+#model-tag,
+#effort-button,
+#context-button,
+#mode-choices button,
+.kind-choice,
+.rewind-button,
+button.copy-button,
+.toggle span {
+	padding: 3px 10px;
+	background: transparent;
+	color: var(--muted-text);
+	border: 1px solid var(--border);
+	font: 12px/1.4 system-ui, sans-serif;
+	cursor: pointer;
+}
+
+#session-tag:hover,
+#menu-tag:hover,
+#model-tag:hover,
+#effort-button:hover,
+#context-button:hover,
+#mode-choices button:hover,
+.kind-choice:hover,
+.rewind-button:hover,
+button.copy-button:hover,
+.toggle span:hover {
+	filter: none;
+	color: var(--text);
+}
+
+#session:has(#session-panel:not([hidden])) #session-tag,
+#context-usage:has(#context-panel:not([hidden])) #context-button,
+#model:has(#model-panel:not([hidden])) #model-tag,
+#effort:has(#effort-panel:not([hidden])) #effort-button,
+#effort-button.thinking,
+#mode-choices button.chosen,
+.kind-choice.chosen,
+.toggle input:checked + span {
+	color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 12%, transparent);
+	border-color: var(--accent);
+}
+
+/* A switch that is on says so with a dot, not only with its colour. */
+.toggle input:checked + span::before {
+	content: "● ";
+}
+
+/* Syntax highlighting */
+
+.token-comment { color: var(--code-comment); font-style: italic; }
+.token-string { color: var(--code-string); }
+.token-number { color: var(--code-number); }
+.token-keyword { color: var(--code-keyword); }
+.token-function { color: var(--code-function); }
+.token-type { color: var(--code-type); }
+.token-inserted { color: var(--success); }
+.token-deleted { color: var(--danger); }
+.token-meta { color: var(--info); }
+
+/* Status bar */
+
+#status-bar {
+	position: relative;
+	gap: 16px;
+	padding: 10px 20px;
+}
+
+#app-name {
+	color: var(--text);
+	font-size: 14px;
+	font-weight: 650;
+	letter-spacing: 0.02em;
+}
+
+/* The model tag opens what the server says of its model. It opens to the
+   right, as it sits at the left of the bar. */
+#model {
+	min-width: 0;
+}
+
+#model-tag {
+	max-width: 100%;
+}
+
+#model-panel {
+	right: auto;
+	left: 0;
+	width: 340px;
+	gap: 6px;
+}
+
+/* Beside the Thinking switch, at the bottom of the page, so its menu
+   opens upwards. */
+#effort-panel {
+	top: auto;
+	bottom: calc(100% + 8px);
+	right: auto;
+	left: 0;
+	width: max-content;
+	min-width: 160px;
+	white-space: nowrap;
+}
+
+#model-note {
+	margin-top: 6px;
+	white-space: normal;
+}
+
+/* Notifications: what an action on the page did, or why it did not */
+
+#notifications {
+	position: fixed;
+	top: 52px;
+	left: 50%;
+	z-index: 40; /* above an open modal */
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 6px;
+	transform: translateX(-50%);
+	pointer-events: none;
+}
+
+.notification {
+	max-width: min(480px, 90vw);
+	padding: 8px 14px;
+	font-size: 13px;
+	cursor: pointer;
+	pointer-events: auto;
+	animation: notification-in 0.15s ease-out;
+}
+
+.notification.failure {
+	border-left-color: var(--danger);
+}
+
+@keyframes notification-in {
+	from {
+		opacity: 0;
+		transform: translateY(-4px);
+	}
+}
+
+/* Popups: the panels that open under the status bar's tags and buttons */
+
+/* The trust and settings modals open from the Menu: their holders take no
+   room in the bar. */
+#trust,
+#settings {
+	display: contents;
+}
+
+/* The Menu tag is named after the folder, green once it is trusted and amber
+   until then; the colour stays while the menu is open, as it is the point. */
+#menu-tag {
+	max-width: 220px;
+}
+
+#menu:has(#menu-panel:not([hidden])) #menu-tag {
+	background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+/* As wide as its widest row, so nothing sits beside empty space. */
+#menu-panel {
+	width: max-content;
+	gap: 6px;
+	padding-bottom: 6px;
+}
+
+#menu-panel .menu-row .details-title {
+	margin-bottom: 0;
+}
+
+.popup .details-title:not(:first-child) {
+	margin-top: 8px;
+}
+
+/* Its items sit 6px from the edges, as in the other menus, with their text
+   in line with the titles above them. */
+#menu-panel .menu-item {
+	width: calc(100% + 16px);
+	margin-inline: -8px;
+	padding-inline: 8px;
+}
+
+.menu-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+}
+
+/* A menu's actions: one per line, plain until pointed at, and square, as
+   rows of a list rather than pills. */
+.popup.menu-panel {
+	width: 220px;
+	gap: 2px;
+	padding: 6px;
+}
+
+button.menu-item {
+	width: 100%;
+	padding: 6px 10px;
+	text-align: left;
+	color: var(--text);
+	border-radius: 5px;
+	font-weight: 400;
+}
+
+/* The menu item now in use, as the Effort menu's chosen level. */
+button.menu-item.chosen {
+	color: var(--accent);
+	font-weight: 600;
+}
+
+button.menu-item.danger-item {
+	color: var(--danger);
+}
+
+.menu-separator {
+	width: 100%;
+	margin: 4px 0;
+}
+
+/* The Session menu is as wide as its stats, which sit in line with its
+   items' text. */
+#session-panel {
+	width: 280px;
+}
+
+#session-stats {
+	padding: 4px 10px 0;
+	white-space: nowrap;
+}
+
+#session-stats .menu-separator {
+	width: calc(100% + 20px);
+	margin-inline: -10px;
+	margin-top: 6px;
+}
+
+#trust-panel {
+	width: min(640px, calc(100vw - 32px));
+	max-height: min(82vh, 760px);
+}
+
+.trust-item-name {
+	font-weight: 600;
+}
+
+.trust-text {
+	max-height: 220px;
+	margin: 0;
+	overflow: auto;
+	resize: none;
+}
+
+.popup {
+	position: absolute;
+	top: calc(100% + 8px);
+	right: 0;
+	z-index: 10;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 10px 14px 14px;
+	color: var(--text);
+	border-radius: 10px;
+	font-size: 13px;
+}
+
+/* MCP servers */
+
+#mcp-tag[data-state="starting"] {
+	color: var(--accent);
+}
+
+.panel-row {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding-bottom: 10px;
+	border-bottom: 1px solid var(--border);
+}
+
+/* A question beside it never squeezes the name onto two lines. */
+.panel-row-name {
+	font-weight: 600;
+	white-space: nowrap;
+}
+
+/* A row's buttons reach past its line of text instead of making it taller,
+   so that a skill or server with buttons is as tall as a tool without. */
+.panel-row-heading .small-button,
+.panel-row-heading .trash-button {
+	margin-block: -3px;
+}
+
+.spacer {
+	flex: 1;
+}
+
+/* Kept on one line, however many buttons follow. */
+.row-state {
+	flex: none;
+	white-space: nowrap;
+}
+
+.row-state::before {
+	margin-right: 5px;
+	background: var(--muted-text);
+}
+
+.code-line {
+	margin: 0;
+	color: var(--muted-text);
+	font: 12px/1.4 var(--monospace);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+button.secondary.chosen {
+	color: var(--accent);
+	border-color: var(--accent);
+}
+
+.mcp-tool {
+	font-family: var(--monospace);
+	font-size: 12px;
+}
+
+.mcp-tools .mcp-tool {
+	padding: 2px 0 2px 14px;
+}
+
+.page-actions .note {
+	flex: 1;
+	font-size: 11px;
+}
+
+#mcp-panel input[type="checkbox"],
+#skills-panel input[type="checkbox"],
+#tools-panel input[type="checkbox"] {
+	accent-color: var(--accent);
+}
+
+/* Instructions are prose more than code. */
+.field textarea.skill-instructions {
+	font: 13px/1.5 system-ui, sans-serif;
+}
+
+.skill-result {
+	font-size: 13px;
+}
+
+.small-button {
+	flex: none;
+	padding: 3px 12px;
+	white-space: nowrap;
+	font-size: 12px;
+}
+
+/* Number fields side by side, wrapping to the next line when they do not
+   fit. */
+.field-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 12px 16px;
+}
+
+.field-row > .field {
+	width: 145px;
+}
+
+/* Settings above a page's list, such as the limits on Tools. */
+.settings-subsection {
+	margin-bottom: 12px;
+}
+
+.field-label.has-hint {
+	align-self: flex-start;
+}
+
+.mcp-kind-fields {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+/* Pushes everything after it to the right end of the bar. */
+#bar-spacer {
+	flex: 1;
+}
+
+/* The bar's own texts stay on one line; those in its popups wrap. */
+#status-bar span:not(.popup span) {
+	white-space: nowrap;
+}
+
+/* An empty text would still take up one gap in the bar. */
+#status-bar span:empty {
+	display: none;
+}
+
+#context-button {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+
+#context-panel {
+	width: 280px;
+	gap: 6px;
+	white-space: nowrap;
+}
+
+.context-heading {
+	display: flex;
+	justify-content: space-between;
+	gap: 16px;
+}
+
+#context-text {
+	color: var(--muted-text);
+	font-weight: 400;
+}
+
+.details-title {
+	margin-bottom: 6px;
+	color: var(--text);
+	font-weight: 600;
+}
+
+.details-row {
+	display: grid;
+	grid-template-columns: 1fr 70px 52px;
+	line-height: 1.7;
+}
+
+/* A label and one value. */
+.details-row.pair {
+	grid-template-columns: 1fr auto;
+}
+
+.details-tokens,
+.details-share {
+	text-align: right;
+}
+
+.details-tokens {
+	color: var(--text);
+}
+
+#context-meter {
+	position: relative;
+	flex: none;
+	width: 96px;
+	height: 6px;
+	background: var(--surface);
+	border-radius: 999px;
+	overflow: hidden;
+}
+
+#context-fill {
+	width: 0;
+	height: 100%;
+	background: var(--accent);
+	border-radius: 999px;
+	transition: width 0.3s;
+}
+
+/* Appearance, in the Menu */
+
+#accent-choices button {
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	border: 2px solid var(--raised);
+}
+
+#accent-choices button.chosen {
+	outline: 2px solid var(--text);
+}
+
+#accent-choices [data-accent="indigo"] { background: var(--accent-indigo); }
+#accent-choices [data-accent="blue"] { background: var(--accent-blue); }
+#accent-choices [data-accent="teal"] { background: var(--accent-teal); }
+#accent-choices [data-accent="green"] { background: var(--accent-green); }
+#accent-choices [data-accent="orange"] { background: var(--accent-orange); }
+#accent-choices [data-accent="rose"] { background: var(--accent-rose); }
+#accent-choices [data-accent="violet"] { background: var(--accent-violet); }
+
+/* Transcript */
+
+/* Positioned, so what is placed absolutely inside it, such as the headings
+   for screen readers, scrolls with it and never makes the page itself scroll. */
+#transcript {
+	position: relative;
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	overflow-y: auto;
+	padding: 8px max(20px, calc((100% - var(--column-width)) / 2)) 24px;
+}
+
+/* Centred on the bar itself, whatever the tags at either side take. */
+#profile-pills {
+	position: absolute;
+	left: 50%;
+	transform: translateX(-50%);
+}
+
+#empty-state {
+	margin: auto;
+	color: var(--muted-text);
+	font-size: 20px;
+}
+
+#messages:not(:empty) + #empty-state {
+	display: none;
+}
+
+.user-message,
+.error-message {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+/* The accent tint sets the user's own messages apart from Focus's replies. */
+.user-message {
+	position: relative;
+	margin: 36px 0 14px;
+	padding: 10px 14px;
+	background: color-mix(in srgb, var(--accent) 8%, transparent);
+	border-radius: 12px;
+}
+
+#messages > .user-message:first-child {
+	margin-top: 8px;
+}
+
+#composer-hint.waiting {
+	font-weight: 600;
+}
+
+/* Sits inside the message's top right corner, like Copy on a code block,
+   and shows while the pointer is over it. */
+.rewind-button {
+	position: absolute;
+	top: 10px;
+	right: 10px;
+	opacity: 0;
+	transition: opacity 0.1s;
+}
+
+/* Inside the tinted message it takes the accent instead of grey. */
+.user-message .rewind-button {
+	color: color-mix(in srgb, var(--accent) 70%, var(--text));
+	border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.user-message .rewind-button:hover:not(:disabled) {
+	background: var(--accent);
+	color: var(--on-accent);
+	border-color: var(--accent);
+}
+
+/* The latest message keeps its Rewind in view, faintly, so it can be found. */
+#messages > .user-message:not(:has(~ .user-message)) .rewind-button {
+	opacity: 0.5;
+}
+
+#messages > .user-message:hover .rewind-button,
+.rewind-button:focus-visible {
+	opacity: 1;
+}
+
+.turn-running .rewind-button {
+	display: none;
+}
+
+.answer {
+	margin: 10px 0;
+	overflow-wrap: anywhere;
+}
+
+/* Markdown inside an answer */
+
+.answer > :first-child {
+	margin-top: 0;
+}
+
+.answer > :last-child {
+	margin-bottom: 0;
+}
+
+.answer p,
+.answer li {
+	white-space: pre-line;
+}
+
+.answer p,
+.answer ul,
+.answer ol,
+.answer blockquote,
+.answer .table-wrapper {
+	margin: 10px 0;
+}
+
+.answer h1,
+.answer h2,
+.answer h3,
+.answer h4,
+.answer h5,
+.answer h6 {
+	margin: 20px 0 8px;
+	font-weight: 600;
+	line-height: 1.3;
+}
+
+.answer h1 {
+	font-size: 1.4em;
+}
+
+.answer h2 {
+	font-size: 1.25em;
+}
+
+.answer h3 {
+	font-size: 1.1em;
+}
+
+.answer h4,
+.answer h5,
+.answer h6 {
+	font-size: 1em;
+}
+
+.answer ul,
+.answer ol {
+	padding-left: 24px;
+}
+
+.answer li {
+	margin: 3px 0;
+}
+
+/* A task's box takes the place of the list's bullet. */
+.answer li.task-item {
+	list-style: none;
+	margin-left: -20px;
+}
+
+.answer li.task-item > input {
+	margin: 0 8px 0 0;
+	vertical-align: -1px;
+	accent-color: var(--accent);
+}
+
+.answer li > ul,
+.answer li > ol {
+	margin: 3px 0;
+	white-space: normal;
+}
+
+.answer code {
+	padding: 1px 5px;
+	background: var(--surface);
+	border-radius: 5px;
+	font-family: var(--monospace);
+	font-size: 0.9em;
+}
+
+.answer a {
+	color: var(--accent);
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+
+.answer blockquote {
+	padding-left: 12px;
+	color: var(--muted-text);
+	border-left: 3px solid var(--border);
+}
+
+.answer hr {
+	margin: 18px 0;
+}
+
+.answer .table-wrapper {
+	overflow-x: auto;
+}
+
+.answer table {
+	border-collapse: collapse;
+	font-size: 0.95em;
+}
+
+.answer th,
+.answer td {
+	padding: 5px 10px;
+	border: 1px solid var(--border);
+	text-align: left;
+	vertical-align: top;
+}
+
+.answer th {
+	background: var(--surface);
+	font-weight: 600;
+}
+
+.error-message {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 6px;
+	margin: 10px 0;
+	padding: 8px 12px;
+	color: var(--danger);
+	border: 1px solid var(--danger);
+	border-radius: 8px;
+	font-size: 13px;
+}
+
+.error-detail {
+	color: var(--muted-text);
+	font-family: var(--monospace);
+	font-size: 11px;
+}
+
+.continued-note {
+	margin: 14px 0 8px;
+	color: var(--muted-text);
+	font-size: 12px;
+}
+
+/* Under a finished turn: what it took, and Copy for its answer. */
+.turn-footer {
+	justify-content: flex-end;
+	gap: 10px;
+	margin: 4px 0 10px;
+}
+
+/* A tool's output has the same Copy as a code block. */
+.code-block .copy-button,
+.result-block .copy-button {
+	position: absolute;
+	top: 6px;
+	right: 6px;
+	opacity: 0;
+	transition: opacity 0.15s;
+}
+
+.code-block:hover .copy-button,
+.code-block .copy-button:focus-visible,
+.result-block:hover .copy-button,
+.result-block .copy-button:focus-visible {
+	opacity: 1;
+}
+
+/* Disclosures: thinking and tool calls */
+
+summary {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	list-style: none;
+	cursor: pointer;
+	user-select: none;
+}
+
+summary::-webkit-details-marker {
+	display: none;
+}
+
+.reasoning {
+	margin: 8px 0;
+	color: var(--muted-text);
+	font-size: 13px;
+}
+
+.reasoning summary::before {
+	content: "›";
+	display: inline-block;
+	transition: transform 0.15s;
+}
+
+.reasoning[open] summary::before {
+	transform: rotate(90deg);
+}
+
+.reasoning-text {
+	max-height: 320px;
+	overflow-y: auto;
+	margin: 6px 0 6px 3px;
+	padding-left: 12px;
+	border-left: 2px solid var(--border);
+	white-space: pre-wrap;
+}
+
+/* Compaction: the note for pruned tool output and the summary card */
+
+.compaction-note {
+	gap: 12px;
+	margin: 18px 0;
+}
+
+.compaction-note::before,
+.compaction-note::after {
+	content: "";
+	flex: 1;
+	border-top: 1px solid var(--border);
+}
+
+.summary-card {
+	margin: 18px 0;
+}
+
+.summary-card > summary {
+	padding: 8px 12px;
+	color: var(--muted-text);
+	font-size: 12px;
+	font-weight: 600;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+}
+
+.summary-card > .answer {
+	margin: 0;
+	padding: 4px 14px 12px;
+	font-size: 13px;
+}
+
+/* The summary's sections are notes, not chapters of the thread. */
+.summary-card > .answer :is(h1, h2, h3, h4) {
+	margin: 10px 0 4px;
+	font-size: 13px;
+}
+
+/* What a compaction replaced: still there to read, but the model no longer
+   sees it. Hovering brings it back to full strength. */
+#messages > .out-of-context {
+	opacity: 0.55;
+	transition: opacity 0.15s;
+}
+
+#messages > .out-of-context:hover {
+	opacity: 1;
+}
+
+/* Where compaction starts. */
+#context-mark {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	width: 2px;
+	margin-left: -1px;
+	background: var(--muted-text);
+	opacity: 0.6;
+}
+
+.tool-call {
+	margin: 6px 0;
+	font-size: 13px;
+}
+
+.tool-call summary {
+	padding: 6px 10px;
+}
+
+/* A closed call that needs nothing from the user is a plain line, so the
+   messages and the answer stand out; open, waiting or failed, it is a card. */
+.tool-call:not([open], [data-status="waiting"], [data-status="failed"], [data-status="untrusted"]) {
+	margin: 0;
+	background: transparent;
+	border-color: transparent;
+}
+
+.tool-call:not([open], [data-status="waiting"], [data-status="failed"], [data-status="untrusted"]) > summary:hover {
+	background: var(--surface);
+	border-radius: 8px;
+}
+
+.tool-call summary::before {
+	content: "";
+	flex: none;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: var(--muted-text);
+}
+
+.tool-call[data-status="waiting"] {
+	border-color: var(--accent);
+}
+
+/* What the call did, at the right end of its line. */
+.tool-meta {
+	flex: none;
+	max-width: 50%;
+	margin-left: auto;
+	padding-left: 12px;
+	color: var(--muted-text);
+	font-size: 12px;
+}
+
+.tool-meta:empty {
+	display: none;
+}
+
+/* An open command shows itself in full below, so the line need not. */
+.tool-call[data-tool="focus__shell"][open] > summary .tool-summary {
+	visibility: hidden;
+}
+
+.tool-name {
+	flex: none;
+	font-weight: 600;
+}
+
+.tool-summary {
+	color: var(--muted-text);
+	font-family: var(--monospace);
+	font-size: 12px;
+}
+
+.tool-details {
+	padding: 0 10px 8px;
+	border-top: 1px solid var(--border);
+}
+
+.tool-details pre {
+	max-height: 320px;
+	overflow-y: auto;
+	font-size: 12px;
+}
+
+.tool-details .removed-text {
+	background: var(--removed-background);
+	border-color: transparent;
+}
+
+.tool-details .added-text {
+	background: var(--added-background);
+	border-color: transparent;
+}
+
+.tool-result {
+	color: var(--muted-text);
+}
+
+.approval {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+	margin-top: 8px;
+}
+
+/* Takes the row's free space, so the buttons stay at the right. */
+.approval-note {
+	flex: 1;
+	align-self: center;
+	color: var(--muted-text);
+	font-size: 12px;
+}
+
+/* Activity indicator */
+
+#activity {
+	gap: 10px;
+	margin: 14px 2px;
+	font-size: 13px;
+}
+
+#activity .dots {
+	display: flex;
+	gap: 5px;
+}
+
+#activity .dots span {
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--accent);
+	animation: pulse 1.2s ease-in-out infinite;
+}
+
+#activity .dots span:nth-child(2) {
+	animation-delay: 0.2s;
+}
+
+#activity .dots span:nth-child(3) {
+	animation-delay: 0.4s;
+}
+
+@keyframes pulse {
+	0%, 100% {
+		opacity: 0.25;
+	}
+
+	50% {
+		opacity: 1;
+	}
+}
+
+/* Composer */
+
+#composer {
+	margin-bottom: 6px;
+	padding: 10px 12px 8px;
+	border-radius: 14px;
+}
+
+/* Which project this Focus works on, under the input. */
+#project-path {
+	margin-bottom: 10px;
+	color: var(--muted-text);
+	font: 11px/1.4 var(--monospace);
+	text-align: center;
+}
+
+#composer:focus-within {
+	border-color: var(--accent);
+}
+
+/* Images waiting to be sent, above the text, and those a message carries. */
+#pending-images,
+.message-images {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+#pending-images {
+	margin-bottom: 8px;
+}
+
+.message-images {
+	margin-bottom: 6px;
+}
+
+/* The whole image over a dimmed page, as large as fits. */
+#image-viewer {
+	position: fixed;
+	inset: 0;
+	z-index: 100;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 32px;
+	background: rgb(0 0 0 / 75%);
+	cursor: zoom-out;
+}
+
+#image-viewer-image {
+	max-width: 100%;
+	max-height: 100%;
+	border-radius: 6px;
+	background: white;
+}
+
+.pending-image {
+	position: relative;
+}
+
+.image-thumbnail {
+	display: block;
+	max-width: 200px;
+	max-height: 100px;
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	cursor: zoom-in;
+}
+
+.pending-image-remove {
+	position: absolute;
+	top: -6px;
+	right: -6px;
+	width: 20px;
+	height: 20px;
+	padding: 0;
+	font-size: 13px;
+	line-height: 1;
+}
+
+#input-text {
+	display: block;
+	width: 100%;
+	max-height: 40vh;
+	padding: 4px 2px;
+	resize: none;
+	background: transparent;
+	color: var(--text);
+	border: 0;
+	outline: 0;
+	font: inherit;
+}
+
+#composer-controls {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-top: 6px;
+	font-size: 12px;
+}
+
+#composer-hint {
+	margin-left: auto;
+	color: var(--muted-text);
+}
+
+.toggle input {
+	position: absolute;
+	opacity: 0;
+}
+
+/* Not a button, so it rounds itself like one. */
+.toggle span {
+	display: inline-block;
+	border-radius: 999px;
+	user-select: none;
+}
+
+/* A subagent's card holds its task, its own calls and its report. */
+.call-text {
+	margin-top: 8px;
+	white-space: pre-wrap;
+	font-size: 13px;
+	line-height: 1.5;
+}
+
+/* The calls inside sit in from the card's edge, under its task. */
+.subagent-thread {
+	margin-top: 8px;
+	padding-top: 6px;
+	border-top: 1px solid var(--border);
+}
+
+.subagent-thread:empty {
+	display: none;
+}
+
+/* The subagent's report to the main agent, not the answer to the user. */
+.subagent-report {
+	color: color-mix(in srgb, var(--text) 75%, var(--background));
+}
+
+/* A folder without .focus: only the welcome card, until the user starts. */
+body.uninitialized #status-bar,
+body.uninitialized #transcript,
+body.uninitialized #composer,
+body.uninitialized #project-path,
+body.uninitialized #trust-banner {
+	display: none;
+}
+
+#welcome {
+	flex: 1;
+	display: flex;
+	overflow-y: auto;
+	padding: 24px 20px;
+}
+
+#welcome-card {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+	width: min(560px, 100%);
+	margin: auto;
+	line-height: 1.5;
+}
+
+#welcome-card p {
+	margin: 0;
+}
+
+#welcome-title {
+	margin: 0;
+	font-size: 22px;
+	font-weight: 600;
+}
+
+#welcome-path {
+	font-family: var(--monospace);
+	font-size: 13px;
+	color: var(--muted-text);
+	overflow-wrap: anywhere;
+}
+
+.welcome-section {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+#welcome-skills {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-top: 4px;
+}
+
+#welcome-instructions {
+	max-height: 220px;
+	margin: 4px 0 0;
+	overflow: auto;
+	font-size: 12px;
+}
+
+.welcome-note {
+	color: var(--muted-text);
+	font-size: 13px;
+}
+
+#init-button {
+	align-self: flex-start;
+	padding: 8px 20px;
+}
+
+#init-button:disabled {
+	cursor: not-allowed;
+}
+
+/* Focus or the model server is missing: only the waiting card shows. */
+body.waiting > :not(#waiting, #notifications, script) {
+	display: none;
+}
+
+body:not(.waiting) #waiting {
+	display: none;
+}
+
+#waiting {
+	flex: 1;
+	display: flex;
+	padding: 24px 20px;
+}
+
+#waiting-card {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 10px;
+	max-width: 460px;
+	margin: auto;
+	text-align: center;
+}
+
+#waiting-card p {
+	margin: 0;
+}
+
+#waiting-title {
+	font-size: 18px;
+	font-weight: 600;
+}
+
+/* Another address for the model server, while the one in use is silent. */
+#waiting-server {
+	display: flex;
+	gap: 8px;
+	width: 100%;
+	margin-top: 6px;
+}
+
+#waiting-server input {
+	flex: 1;
+}
+
+#waiting-detail {
+	color: var(--muted-text);
+	line-height: 1.5;
+	white-space: pre-line;
+	overflow-wrap: anywhere;
+}
+
+#waiting-dot {
+	width: 10px;
+	height: 10px;
+	border-radius: 50%;
+	background: var(--warning);
+	animation: pulse 1s ease-in-out infinite;
+}
+
+/* Above the input while the folder is untrusted. */
+#trust-banner {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	margin-bottom: 8px;
+	padding: 8px 12px;
+	background: color-mix(in srgb, var(--warning) 10%, var(--raised));
+	border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border));
+	border-radius: 10px;
+	font-size: 13px;
+}
+
+#trust-banner span {
+	flex: 1;
+}
+
+button.review-button {
+	margin-top: 8px;
+}
+
+/* The way out of the untrusted state, in the banner's amber so it stands out. */
+#trust-banner-button,
+button.review-button {
+	color: var(--text);
+	background: color-mix(in srgb, var(--warning) 45%, var(--border));
+	border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
+}
+
+#trust-banner-button:hover,
+button.review-button:hover {
+	background: color-mix(in srgb, var(--warning) 60%, var(--border));
+}
+
+/* Until the folder is trusted, its settings stay out of reach: Settings
+   shows only Model and General. */
+body.untrusted #instructions-tag,
+body.untrusted #skills-tag,
+body.untrusted #mcp-tag,
+body.untrusted #tools-tag,
+body.untrusted #prompts-tag {
+	display: none;
+}
+
+/* Modals: centred over the dimmed page, whatever opened them. Each is a
+   title bar, a body that scrolls, and its actions in a bar at the bottom
+   that stays in view; one space on every edge, measured to the text. */
+.popup.modal {
+	position: fixed;
+	top: 50%;
+	left: 50%;
+	right: auto;
+	z-index: 30;
+	gap: 0;
+	padding: 0;
+	overflow: hidden;
+	transform: translate(-50%, -50%);
+	box-shadow: var(--modal-shadow);
+	--settings-space: 20px;
+}
+
+.modal-body {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: 14px;
+	min-height: 0;
+	padding: var(--settings-space);
+	overflow-y: auto;
+}
+
+.modal-body > :is(.settings-intro, .note) {
+	margin: 0;
+}
+
+.modal > .page-actions {
+	position: static;
+	margin: 0;
+}
+
+/* The trust review scrolls instead of squeezing what it lists. */
+#trust-body > * {
+	flex-shrink: 0;
+}
+
+/* A file opened from a path in an answer: read-only, with line numbers,
+   and the lines the path named marked. */
+#file-viewer {
+	width: min(1100px, calc(100vw - 32px));
+	height: min(82vh, 900px);
+}
+
+#file-viewer-title {
+	font-family: var(--monospace);
+}
+
+#file-viewer-body {
+	position: relative;
+	flex: 1;
+	display: grid;
+	grid-template-columns: auto 1fr;
+	align-items: start;
+	min-height: 0;
+	overflow: auto;
+	font: 12px/20px var(--monospace);
+	tab-size: 4;
+}
+
+#file-viewer-body pre {
+	margin: 0;
+	background: transparent;
+	border: 0;
+	font: inherit;
+	white-space: pre;
+}
+
+#file-viewer-gutter {
+	position: sticky;
+	left: 0;
+	z-index: 1;
+	min-height: 100%;
+	padding: 10px 12px 10px 16px;
+	background: var(--raised);
+	color: var(--muted-text);
+	text-align: right;
+	user-select: none;
+}
+
+#file-viewer-code {
+	padding: 10px 16px 10px 12px;
+}
+
+#file-viewer-mark {
+	position: absolute;
+	left: 0;
+	right: 0;
+	background: color-mix(in srgb, var(--accent) 14%, transparent);
+	pointer-events: none;
+}
+
+/* Paths in an answer that open in the viewer. */
+.answer code.file-reference {
+	cursor: pointer;
+	text-underline-offset: 3px;
+}
+
+.answer code.file-reference:hover {
+	color: var(--accent);
+}
+
+#modal-backdrop {
+	position: fixed;
+	inset: 0;
+	z-index: 20;
+	background: rgb(0 0 0 / 35%);
+}
+
+/* Everything after one of the user's messages is indented under it, like a
+   thread. */
+#messages > :not(.user-message),
+#activity {
+	margin-left: 22px;
+}
+
+/* Settings: its tabs down the left and a page for each. The modal keeps
+   one size, so changing page does not make it jump. */
+#settings-panel {
+	display: grid;
+	grid-template-columns: 150px 1fr;
+	grid-template-rows: auto 1fr;
+	width: min(860px, calc(100vw - 32px));
+	height: min(82vh, 760px);
+}
+
+#settings-tabs {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding: calc(var(--settings-space) - 5px) calc(var(--settings-space) - 12px);
+	border-right: 1px solid var(--border);
+	scrollbar-width: none;
+}
+
+#settings-tabs button {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 11px;
+	color: var(--muted-text);
+	font: 13px/1.4 system-ui, sans-serif;
+	text-align: left;
+	white-space: nowrap;
+}
+
+#settings-tabs button.chosen {
+	color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 10%, transparent);
+	font-weight: 600;
+}
+
+#settings-header {
+	grid-column: 1 / -1;
+}
+
+.modal-header {
+	display: flex;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: space-between;
+	height: 52px;
+	padding: 0 calc(var(--settings-space) - 10px) 0 var(--settings-space);
+	border-bottom: 1px solid var(--border);
+}
+
+.modal-header h2 {
+	margin: 0;
+	font-size: 15px;
+}
+
+.modal-close {
+	width: 30px;
+	height: 30px;
+	padding: 0;
+	color: var(--muted-text);
+	font: 20px/1 system-ui, sans-serif;
+}
+
+#settings-pages {
+	min-width: 0;
+	min-height: 0;
+	padding: var(--settings-space) var(--settings-space) 0;
+	overflow-y: auto;
+}
+
+/* Each page fills the modal, so its actions sit at the bottom right, and
+   the AGENTS.md and prompt editors take all the room there is. */
+.settings-page {
+	display: flex;
+	flex-direction: column;
+	min-height: 100%;
+}
+
+.settings-page > div {
+	flex: 1;
+}
+
+/* The actions stay in view at the bottom while the page scrolls under
+   them. The bar spans the page's padding, which is why the pages have none
+   at the bottom; those without a bar get it back below. */
+.page-actions {
+	position: sticky;
+	bottom: 0;
+	z-index: 1;
+	margin: auto calc(-1 * var(--settings-space)) 0;
+	padding: 14px var(--settings-space) var(--settings-space);
+	justify-content: flex-end;
+	background: var(--raised);
+	border-top: 1px solid var(--border);
+}
+
+.page-actions .problem-line {
+	flex: 1;
+}
+
+#instructions-text,
+#prompts-panel .prompt-text {
+	flex: 1 1 auto;
+	min-height: 220px;
+	resize: none;
+}
+
+.settings-page h2 {
+	margin: 0;
+	line-height: 1.2;
+	font-size: 16px;
+}
+
+.settings-intro {
+	margin: 4px 0 16px;
+	color: var(--muted-text);
+}
+
+/* The lists and forms the pages hold. */
+#instructions-panel,
+#approvals-panel,
+#skills-panel,
+#mcp-panel,
+#tools-panel,
+#prompts-panel,
+.settings-fields {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+#instructions-panel > *,
+#prompts-panel > * {
+	flex-shrink: 0;
+}
+
+/* A dot after a tab, and before the tag, for what waits or fails. */
+#settings-tag[data-state]::before,
+#menu-tag[data-attention]::before {
+	margin-right: 6px;
+	vertical-align: 1px;
+}
+
+#settings-tag {
+	white-space: nowrap;
+}
+
+/* Remove, and other buttons that lose something: red text, lighter than
+   the buttons beside them. */
+button.remove-button {
+	padding: 2px 7px;
+	color: var(--danger);
+	font: 12px/1.4 system-ui, sans-serif;
+}
+
+.prompt-source {
+	display: flex;
+	gap: 10px;
+}
+
+/* Remove on a row: a trash can, muted until hovered, then red. */
+button.trash-button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 26px;
+	padding: 0;
+	color: var(--muted-text);
+}
+
+button.trash-button svg {
+	width: 16px;
+	height: 16px;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.8;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+/* A form's texts take what the page has left: the instructions three
+   parts, the description one. Below their minimum the page scrolls. */
+.filling-field {
+	flex: 3 1 0;
+}
+
+.filling-field.short-filling-field {
+	flex-grow: 1;
+}
+
+.filling-field textarea {
+	flex: 1 1 0;
+	min-height: 120px;
+	resize: none;
+}
+
+.short-filling-field textarea {
+	min-height: 56px;
+}
+
+/* The group of fields for a server's kind takes the room left too, and
+   hands it to its multi-line fields. */
+.mcp-kind-fields:has(.filling-field) {
+	flex: 1 1 auto;
+}
+
+/* A short window lowers the texts' minimums, so most forms still fit. */
+@media (max-height: 700px) {
+	#instructions-text,
+	#prompts-panel .prompt-text {
+		min-height: 120px;
+	}
+
+	.filling-field textarea {
+		min-height: 64px;
+	}
+
+	.short-filling-field textarea {
+		min-height: 40px;
+	}
+}
+
+/* Text with more to say on hover, set with setHint: a dotted underline
+   says so. Buttons keep plain tooltips. */
+.has-hint {
+	text-decoration: underline dotted;
+	text-underline-offset: 3px;
+	cursor: help;
+}
+
+/* Between what the model is given (instructions, skills, tools) and how
+   Focus itself runs. */
+.tabs-separator {
+	align-self: stretch;
+	margin: 6px 12px;
+}
+
+/* In an untrusted folder the tabs above it are hidden, and so is it. */
+body.untrusted .tabs-separator {
+	display: none;
+}
+
+/* A section of a settings page, such as Web on General. */
+.settings-section {
+	margin: 8px 0 -4px;
+	font-size: 13px;
+}
+
+.settings-section:first-child {
+	margin-top: 0;
+}
+
+/* Fields focus like the chat box: the accent border over its soft shadow. */
+input:not([type="checkbox"]),
+textarea:not(#input-text),
+select {
+	transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+input:not([type="checkbox"]):focus-visible,
+textarea:not(#input-text):focus-visible,
+select:focus-visible {
+	outline: none;
+	border-color: var(--accent);
+	box-shadow: var(--shadow);
+}
+
+/* Checkboxes in Settings are big enough to hit, and sit on the label's line. */
+.popup input[type="checkbox"] {
+	width: 16px;
+	height: 16px;
+	margin: 0;
+	vertical-align: middle;
+}
+
+/* Read by screen readers, not shown. */
+.screen-reader-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+/* The welcome card's skills keep the dot's room when off, so ticking one
+   does not move the others. */
+#welcome-skills .toggle span::before {
+	content: "● ";
+	visibility: hidden;
+}
+
+#welcome-skills .toggle input:checked + span::before {
+	visibility: visible;
+}
+
+/* Colours by state, the same wherever the state shows: in the dots, the
+   tags and the texts. They come last, so they win over each part's own
+   colour, and a failure after a warning, as it outranks one. */
+
+/* Working on it. */
+.row-state[data-state="starting"]::before,
+.tool-call[data-status="running"] > summary::before {
+	background: var(--accent);
+	animation: pulse 1s ease-in-out infinite;
+}
+
+/* Done, connected, or a subagent stopped early with what it found so far. */
+.row-state[data-state="connected"]::before,
+.tool-call:is([data-status="done"], [data-status="partial"]) > summary::before {
+	background: var(--success);
+}
+
+#menu-tag[data-state="trusted"] {
+	color: var(--success);
+	border-color: var(--success);
+}
+
+/* Waiting for the user, not trusted yet, or short of something: amber. */
+.row-state[data-state="waiting"]::before,
+.tool-call:is([data-status="waiting"], [data-status="untrusted"]) > summary::before,
+#settings-tag[data-state]::before,
+#menu-tag[data-attention]::before,
+#mcp-tag[data-state="waiting"]::after,
+#context-meter[data-level="high"] #context-fill {
+	background: var(--warning);
+}
+
+#menu-tag[data-state="untrusted"],
+#model-tag.lacks-tools,
+#model-panel .lacks-tools {
+	color: var(--warning);
+	border-color: var(--warning);
+}
+
+.tool-call:is([data-status="untrusted"], [data-status="partial"]) .tool-meta,
+#activity.waiting,
+#composer-hint.waiting,
+.trust-warning,
+.changed-mark {
+	color: var(--warning);
+}
+
+/* Failed, or the context full: red. */
+.row-state[data-state="failed"]::before,
+.tool-call[data-status="failed"] > summary::before,
+#settings-tag[data-state="failed"]::before,
+#menu-tag[data-attention="failed"]::before,
+#mcp-tag[data-state="failed"]::after,
+#skills-tag[data-state="failed"]::after,
+#context-meter[data-level="full"] #context-fill {
+	background: var(--danger);
+}

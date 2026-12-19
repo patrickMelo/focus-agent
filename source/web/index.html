@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Focus</title>
+	<link rel="stylesheet" href="style.css">
+
+	<!-- Runs before the page is drawn, so it never flashes in the wrong theme. -->
+	<script>
+		const storedMode = localStorage.getItem("theme");
+		const systemTheme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+
+		document.documentElement.dataset.theme = storedMode === "light" || storedMode === "dark" ? storedMode : systemTheme;
+		document.documentElement.dataset.accent = localStorage.getItem("accent") ?? "indigo";
+	</script>
+</head>
+<body class="waiting">
+	<header id="status-bar">
+		<span id="app-name">Focus</span>
+		<div id="model">
+			<button type="button" id="model-tag" title="The model and its server" hidden></button>
+
+			<div id="model-panel" class="popup" hidden>
+				<div class="details-title">Model</div>
+				<div id="model-details"></div>
+				<div id="model-note" class="note" hidden></div>
+			</div>
+		</div>
+		<!-- Build changes the project; Research explores a question first. Each has its own conversation. -->
+		<div id="profile-pills" class="prompt-choices" role="group" aria-label="Profile"></div>
+		<div id="bar-spacer"></div>
+		<!-- The trust and settings modals open from the Menu. -->
+		<div id="trust">
+			<div id="trust-panel" class="popup modal" role="dialog" aria-labelledby="trust-title" hidden>
+				<div class="modal-header">
+					<h2 id="trust-title">Folder Trust</h2>
+					<button type="button" id="trust-close" class="modal-close" title="Close (Escape)" aria-label="Close">×</button>
+				</div>
+
+				<div id="trust-body" class="modal-body"></div>
+				<div id="trust-actions" class="page-actions"></div>
+			</div>
+		</div>
+
+		<!-- One modal for the project's settings, a tab for each kind. -->
+		<div id="settings">
+			<div id="settings-panel" class="popup modal" role="dialog" aria-labelledby="settings-title" hidden>
+				<div id="settings-header" class="modal-header">
+					<h2 id="settings-title">Settings</h2>
+					<button type="button" id="settings-close" class="modal-close" title="Close (Escape)" aria-label="Close">×</button>
+				</div>
+
+				<nav id="settings-tabs">
+					<button type="button" id="instructions-tag" data-page="instructions">AGENTS.md</button>
+					<button type="button" id="skills-tag" data-page="skills">Skills</button>
+					<button type="button" id="tools-tag" data-page="tools">Tools</button>
+					<button type="button" id="mcp-tag" data-page="mcp">MCP</button>
+					<button type="button" data-page="approvals">Approvals</button>
+					<hr class="tabs-separator">
+					<button type="button" data-page="model">Model</button>
+					<button type="button" id="prompts-tag" data-page="prompts">Prompts</button>
+					<button type="button" data-page="general">General</button>
+				</nav>
+
+				<div id="settings-pages">
+					<section class="settings-page" data-page="instructions" hidden>
+						<h2>AGENTS.md</h2>
+						<p class="settings-intro">The project's instructions, in AGENTS.md at its root. The model reads them at the start of every turn.</p>
+
+						<div id="instructions-panel">
+							<textarea id="instructions-text" spellcheck="false" placeholder="# Project instructions&#10;&#10;- Run the tests with go test ./source"></textarea>
+						</div>
+					</section>
+
+					<section class="settings-page" data-page="skills" hidden>
+						<h2>Skills</h2>
+						<p class="settings-intro">Instructions for tasks that come up again, in .focus/skills. The model sees each name and description, and loads a skill when a task matches.</p>
+						<div id="skills-panel"></div>
+					</section>
+
+					<section class="settings-page" data-page="mcp" hidden>
+						<h2>MCP servers</h2>
+						<p class="settings-intro">Servers that give the model more tools, in both profiles. Commands run with your own rights.</p>
+						<div id="mcp-panel"></div>
+					</section>
+
+					<section class="settings-page" data-page="tools" hidden>
+						<h2>Tools</h2>
+						<p class="settings-intro">The built-in tools the model may use in this project, in both profiles. A change applies from the next turn and makes the model read the whole conversation again once.</p>
+						<div id="tools-panel"></div>
+					</section>
+
+					<section class="settings-page" data-page="approvals" hidden>
+						<h2>Approvals</h2>
+						<p class="settings-intro">Calls that run without asking, one rule per line: a tool's name, then what it may act on, where * matches anything. A command joined to another with ; &amp;&amp; | or a redirect always asks.</p>
+
+						<div id="approvals-panel">
+							<label class="field filling-field">
+								<span id="approval-rules-label" class="field-label">Rules</span>
+								<textarea id="approval-rules" spellcheck="false" placeholder="focus__shell go test *&#10;focus__shell git status&#10;focus__edit source/*&#10;focus__read ~/go/pkg/*&#10;focus__fetch https://go.dev/*"></textarea>
+							</label>
+						</div>
+					</section>
+
+					<section class="settings-page" data-page="model" hidden>
+						<h2>Model</h2>
+						<p class="settings-intro">Where Focus finds the model server, how the model is asked, how long a turn may run, and when the conversation is compacted.</p>
+						<div id="model-fields" class="settings-fields"></div>
+					</section>
+
+					<section class="settings-page" data-page="prompts" hidden>
+						<h2>Prompts</h2>
+						<p class="settings-intro">What the model is told before the conversation in Build and in Research, when it compacts it, and as a subagent. A saved prompt is kept in .focus/prompts.</p>
+						<div id="prompts-panel"></div>
+					</section>
+
+					<section class="settings-page" data-page="general" hidden>
+						<h2>General</h2>
+						<p class="settings-intro">How Focus itself runs: the address of this page, and how it reaches the web.</p>
+						<div id="general-fields" class="settings-fields"></div>
+					</section>
+				</div>
+			</div>
+		</div>
+
+		<div id="session">
+			<button type="button" id="session-tag" title="This conversation: compact or archive it, and its stats">Session</button>
+
+			<div id="session-panel" class="popup menu-panel" hidden>
+				<div id="session-stats" hidden>
+					<div class="details-title">Stats</div>
+					<div id="session-stats-rows"></div>
+					<hr class="menu-separator">
+				</div>
+
+				<button type="button" id="compact-button" class="menu-item conversation-action" title="The model summarises the conversation, which frees the context. The page and the session file keep everything.">Compact</button>
+				<button type="button" id="compact-archive-button" class="menu-item conversation-action" title="The model summarises the conversation, the session moves to .focus/archive, and a new one starts from the summary.">Compact and Archive</button>
+				<button type="button" id="reset-button" class="menu-item conversation-action" title="Moves this session to .focus/archive and starts an empty one.">Archive</button>
+				<hr id="wipe-separator" class="menu-separator">
+				<button type="button" id="wipe-button" class="menu-item danger-item" title="Deletes every archived session; this one stays.">Wipe Archive</button>
+			</div>
+		</div>
+
+		<div id="context-usage">
+			<button type="button" id="context-button" title="Context">
+				<span id="context-percent">0%</span>
+				<div id="context-meter"><div id="context-fill"></div><div id="context-mark" hidden></div></div>
+			</button>
+
+			<div id="context-panel" class="popup" hidden>
+				<div class="note" id="context-empty">No context yet.</div>
+
+				<div id="context-numbers">
+					<div class="details-title context-heading"><span>Context</span><span id="context-text"></span></div>
+					<div id="context-details"></div>
+				</div>
+
+				<div id="last-reply">
+					<div class="details-title">Last reply</div>
+					<div class="details-row pair"><span>Speed</span><span id="speed-text" class="details-tokens"></span></div>
+					<div class="details-row pair"><span>Cached</span><span id="cache-text" class="details-tokens"></span></div>
+				</div>
+
+			</div>
+		</div>
+		<div id="menu">
+			<button type="button" id="menu-tag" data-state="untrusted"></button>
+
+			<div id="menu-panel" class="popup" hidden>
+				<div class="menu-row">
+					<span id="trust-text" class="details-title"></span>
+					<button type="button" id="trust-tag" class="secondary small-button" title="Look through what trusting turns on, then trust the folder">Review</button>
+					<button type="button" id="trust-forget" class="secondary small-button danger-button" title="Take the trust back: the model can then only read, list and search the project's files">Forget</button>
+				</div>
+
+				<hr class="menu-separator">
+
+				<div id="appearance-panel">
+					<div class="details-title">Mode</div>
+					<div id="mode-choices">
+						<button type="button" data-mode="light">Light</button>
+						<button type="button" data-mode="dark">Dark</button>
+						<button type="button" data-mode="system">System</button>
+					</div>
+
+					<div class="details-title">Accent</div>
+					<div id="accent-choices">
+						<button type="button" data-accent="indigo" title="Indigo" aria-label="Indigo"></button>
+						<button type="button" data-accent="blue" title="Blue" aria-label="Blue"></button>
+						<button type="button" data-accent="teal" title="Teal" aria-label="Teal"></button>
+						<button type="button" data-accent="green" title="Green" aria-label="Green"></button>
+						<button type="button" data-accent="orange" title="Orange" aria-label="Orange"></button>
+						<button type="button" data-accent="rose" title="Rose" aria-label="Rose"></button>
+						<button type="button" data-accent="violet" title="Violet" aria-label="Violet"></button>
+					</div>
+				</div>
+
+				<hr class="menu-separator">
+				<button type="button" id="settings-tag" class="menu-item">Settings</button>
+			</div>
+		</div>
+	</header>
+
+	<!-- Dims the page behind a modal; a click on it closes the trust modal, not Settings. -->
+	<div id="modal-backdrop" hidden></div>
+
+	<div id="file-viewer" class="popup modal" role="dialog" aria-labelledby="file-viewer-title" hidden>
+		<div class="modal-header">
+			<h2 id="file-viewer-title"></h2>
+			<button type="button" id="file-viewer-close" class="modal-close" title="Close (Escape)" aria-label="Close">×</button>
+		</div>
+
+		<div id="file-viewer-body">
+			<div id="file-viewer-mark" hidden></div>
+			<pre id="file-viewer-gutter" aria-hidden="true"></pre>
+			<pre id="file-viewer-code"></pre>
+		</div>
+	</div>
+
+	<div id="notifications" aria-live="polite"></div>
+
+	<!-- The page needs Focus, and Focus needs the model server: while either
+	     is missing, this is all the page shows. -->
+	<main id="waiting">
+		<div id="waiting-card" role="status">
+			<div id="waiting-dot"></div>
+			<p id="waiting-title">Connecting to Focus…</p>
+			<p id="waiting-detail"></p>
+
+			<form id="waiting-server" hidden>
+				<input type="text" id="waiting-server-url" spellcheck="false" aria-label="Model server address" placeholder="http://127.0.0.1:8080">
+				<button type="submit" class="small-button">Connect</button>
+			</form>
+		</div>
+	</main>
+
+	<main id="welcome" hidden>
+		<div id="welcome-card">
+			<h1 id="welcome-title">Use Focus in this folder?</h1>
+			<p id="welcome-path"></p>
+			<p>This folder has no Focus data yet. Focus keeps the conversation, its settings and skills in a <code>.focus</code> folder here, and makes it when you start.</p>
+
+			<div class="welcome-section">
+				<div class="details-title">Model</div>
+				<p id="welcome-model"></p>
+			</div>
+
+			<div class="welcome-section">
+				<div class="details-title">AGENTS.md</div>
+				<p id="welcome-instructions-note"></p>
+				<pre id="welcome-instructions" hidden></pre>
+			</div>
+
+			<div class="welcome-section">
+				<div class="details-title">Skills</div>
+				<p>Built-in skills to start with, copied into <code>.focus/skills</code> to keep or change. Hover over one for what it does; add more later in Settings.</p>
+				<div id="welcome-skills"></div>
+			</div>
+
+			<p class="welcome-note">Starting here trusts this folder: the model may also change files and run commands, each after your approval, and follows AGENTS.md.</p>
+			<button type="button" id="init-button">Use Focus Here</button>
+		</div>
+	</main>
+
+	<main id="transcript">
+		<div id="messages" role="log" aria-live="polite" aria-label="Conversation"></div>
+		<div id="empty-state">What are we building today?</div>
+		<div id="activity" role="status" hidden><span class="dots"><span></span><span></span><span></span></span><span id="activity-text"></span></div>
+	</main>
+
+	<div id="trust-banner" hidden>
+		<span>This folder came with its own Focus settings. The model can only read until you review and trust them.</span>
+		<button type="button" id="trust-banner-button" class="secondary small-button">Review</button>
+	</div>
+
+	<div id="image-viewer" role="dialog" aria-label="Image" hidden><img id="image-viewer-image" alt=""></div>
+
+	<form id="composer" autocomplete="off">
+		<div id="pending-images" hidden></div>
+		<textarea id="input-text" rows="1" placeholder="Ask Focus to do something, or paste an image" autofocus></textarea>
+
+		<div id="composer-controls">
+			<div id="effort">
+				<button type="button" id="effort-button"></button>
+
+				<div id="effort-panel" class="popup menu-panel" hidden></div>
+			</div>
+			<span id="composer-hint">Enter sends · Shift+Enter adds a line</span>
+			<button type="submit" id="send-button">Send</button>
+		</div>
+	</form>
+
+	<div id="project-path"></div>
+
+	<script src="highlight.js"></script>
+	<script src="markdown.js"></script>
+	<script src="app.js"></script>
+</body>
+</html>
