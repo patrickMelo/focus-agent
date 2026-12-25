@@ -687,26 +687,42 @@ function createBlock(block, seenSpans = null) {
 			element.append(createNumberedCode(block.text ?? "", block.first_line || 1, languageName, seenSpans));
 			break;
 
-		case "diff":
-			showCode(element.appendChild(createElement("pre", "removed-text")), block.before ?? "", languageName);
-			showCode(element.appendChild(createElement("pre", "added-text")), block.after ?? "", languageName);
+		// The lines after go on from the lines before, as the model counts them.
+		case "diff": {
+			const before = block.before ?? "";
+
+			element.append(createSeenText("removed-text", before, seenSpans, 1, languageName));
+			element.append(createSeenText("added-text", block.after ?? "", seenSpans, 1 + splitLines(before).length, languageName));
 			break;
+		}
 
 		case "markdown": {
 			const markdown = createElement("div", "answer markdown-part");
 
 			updateMarkdown(markdown, block.text ?? "", []);
+
+			// Drawn markdown has no lines to match the spans with, so it is
+			// dimmed only when the model saw none of it.
+			if (!seenParts(seenSpans, 1, splitLines(block.text ?? "").length).some((part) => part.isSeen)) {
+				markdown.classList.add("unseen");
+			}
+
 			element.append(markdown);
 			break;
 		}
 
 		case "table":
-			element.append(createTable(block.columns ?? [], block.rows ?? []));
+			element.append(createTable(block.columns ?? [], block.rows ?? [], seenSpans));
 			break;
 
+		// Each fact is a line to the model, from 1.
 		case "facts":
-			for (const fact of block.facts ?? []) {
-				element.append(createElement("div", "fact", fact.value ? `${fact.name}: ${fact.value}` : fact.name));
+			for (const [factIndex, fact] of (block.facts ?? []).entries()) {
+				const factElement = element.appendChild(createElement("div", "fact", fact.value ? `${fact.name}: ${fact.value}` : fact.name));
+
+				if (!isLineSeen(seenSpans, factIndex + 1)) {
+					factElement.classList.add("unseen");
+				}
 			}
 
 			break;
@@ -717,7 +733,7 @@ function createBlock(block, seenSpans = null) {
 			return null;
 
 		default:
-			element.append(createElement("pre", "tool-result", block.text ?? ""));
+			element.append(createSeenText("tool-result", block.text ?? "", seenSpans, block.first_line || 1, ""));
 	}
 
 	// What others wrote, such as a page that was fetched.
@@ -732,7 +748,7 @@ function createBlock(block, seenSpans = null) {
 // that copying it takes only the code.
 function createNumberedCode(code, firstLine, languageName, seenSpans = null) {
 	const container = createElement("div", "numbered-code");
-	const lines = code === "" ? [] : code.replace(/\n$/, "").split("\n");
+	const lines = splitLines(code);
 	const parts = seenParts(seenSpans, firstLine, lines.length);
 	const numbersColumn = container.appendChild(createElement("div", "line-numbers"));
 	const codeColumn = container.appendChild(createElement("div", "code-lines"));
@@ -748,26 +764,71 @@ function createNumberedCode(code, firstLine, languageName, seenSpans = null) {
 		showCode(codeColumn.appendChild(createElement("pre", partClass)), lines.slice(part.start, part.end).join("\n") + "\n", languageName);
 	}
 
-	const firstSeen = parts.find((part) => part.isSeen && part.start > 0);
+	const firstSeenIndex = parts.findIndex((part) => part.isSeen && part.start > 0);
 
-	// A closed card has no size; the code opens at the first line the model
-	// saw once it is first shown.
-	if (firstSeen && parts.length > 1) {
-		const observer = new ResizeObserver(() => {
-			if (container.clientHeight === 0) {
-				return;
-			}
-
-			observer.disconnect();
-
-			const lineHeight = parseFloat(getComputedStyle(codeColumn.firstChild).lineHeight) || 18;
-			container.scrollTop = Math.max((firstSeen.start - 1) * lineHeight, 0);
-		});
-
-		observer.observe(container);
+	if (firstSeenIndex >= 0) {
+		scrollToSeenPart(container, codeColumn.children[firstSeenIndex]);
 	}
 
 	return container;
+}
+
+// Text, such as a fetched page or a command's output, in a pre of its own,
+// with the lines the model was not shown dimmed. Each part is a span, so
+// the text keeps wrapping as one.
+function createSeenText(className, text, seenSpans, firstLine, languageName) {
+	const container = createElement("pre", className);
+	const lines = splitLines(text);
+	const parts = seenParts(seenSpans, firstLine, lines.length);
+
+	if (parts.length === 1 && parts[0].isSeen) {
+		showCode(container, text, languageName);
+		return container;
+	}
+
+	for (const [partIndex, part] of parts.entries()) {
+		const isLast = partIndex === parts.length - 1;
+		const partText = lines.slice(part.start, part.end).join("\n") + (isLast ? "" : "\n");
+
+		showCode(container.appendChild(createElement("span", part.isSeen ? "" : "unseen")), partText, languageName);
+	}
+
+	const firstSeenIndex = parts.findIndex((part) => part.isSeen && part.start > 0);
+
+	if (firstSeenIndex >= 0) {
+		scrollToSeenPart(container, container.children[firstSeenIndex]);
+	}
+
+	return container;
+}
+
+// A closed card has no size; once it is first shown, it opens at the first
+// part the model saw, with one line before it.
+function scrollToSeenPart(container, seenElement) {
+	const observer = new ResizeObserver(() => {
+		if (container.clientHeight === 0) {
+			return;
+		}
+
+		observer.disconnect();
+
+		const lineHeight = parseFloat(getComputedStyle(seenElement).lineHeight) || 18;
+		const offset = seenElement.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
+
+		container.scrollTop = Math.max(offset - lineHeight, 0);
+	});
+
+	observer.observe(container);
+}
+
+// The lines of a text as the model counts them: a last line break ends the
+// last line rather than starting another.
+function splitLines(text) {
+	return text === "" ? [] : text.replace(/\n$/, "").split("\n");
+}
+
+function isLineSeen(seenSpans, lineNumber) {
+	return !seenSpans || seenSpans.some((span) => span.first > 0 && span.first <= lineNumber && lineNumber <= span.last);
 }
 
 // A long result reaches the model in parts, but the page keeps all of it,
@@ -810,7 +871,8 @@ function seenParts(seenSpans, firstLine, lineCount) {
 	return parts;
 }
 
-function createTable(columns, rows) {
+// Each row is a line to the model, from 1.
+function createTable(columns, rows, seenSpans = null) {
 	const table = createElement("table", "result-table");
 	const headRow = table.createTHead().insertRow();
 
@@ -820,8 +882,12 @@ function createTable(columns, rows) {
 
 	const body = table.createTBody();
 
-	for (const row of rows) {
+	for (const [rowIndex, row] of rows.entries()) {
 		const tableRow = body.insertRow();
+
+		if (!isLineSeen(seenSpans, rowIndex + 1)) {
+			tableRow.className = "unseen";
+		}
 
 		for (const cell of row) {
 			tableRow.append(createElement("td", "", cell));
@@ -836,16 +902,17 @@ function createTable(columns, rows) {
 function createDisplay(display) {
 	const container = createElement("div", "tool-display");
 
+	// Empty when the model was shown all of it, or when it cannot be told.
+	const shown = display.shown ?? [];
+
+	// The command's own words are block -1 to the model.
 	if (display.text) {
-		container.append(createElement("pre", "tool-result", display.text));
+		container.append(createSeenText("tool-result", display.text, shown.length > 0 ? shown.filter((span) => span.block === -1) : null, 1, ""));
 	}
 
 	for (const warning of display.warnings ?? []) {
 		container.append(createElement("div", "result-warning", warning));
 	}
-
-	// Empty when the model was shown all of it, or when it cannot be told.
-	const shown = display.shown ?? [];
 
 	for (const [blockIndex, block] of (display.blocks ?? []).entries()) {
 		const seenSpans = shown.length > 0 ? shown.filter((span) => span.block === blockIndex) : null;

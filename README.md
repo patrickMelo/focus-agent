@@ -21,7 +21,7 @@ Focus is built for one developer on one project at a time. Each project has two 
 - **Sessions:** archive the conversation and start afresh, rewind to before any of your messages, or wipe the archive.
 - **Compaction:** old tool output is dropped and the conversation summarised as the context fills up, or when you ask; Compact and Archive starts a new session from the summary.
 - **Made for small models:** a tool or argument under another name, a wrong path, an edit to a file not read, a placeholder for left-out code, the same call again and again, line numbers copied into an edit, and a tool call written as text or an empty reply are caught and explained; long results come in parts the model reads on; near a turn's limits, the model is asked to answer.
-- **The page:** streamed answers and reasoning, markdown with task lists, syntax highlighting, a file viewer that opens paths named in answers, and the version of Focus beside its name.
+- **The page:** streamed answers and reasoning, markdown with task lists, syntax highlighting, a file viewer that opens paths named in answers, tool results that dim what the model was not shown, and the version of Focus beside its name.
 - **Model details** from llama.cpp: the model, its context, slots, reasoning levels and sleep state, with a context meter and prompt read progress.
 - **Session stats:** working time without approval waits, turns, model and tool calls, compactions, tokens and average speed.
 - **Every setting is on the page**, and saved in `.focus/config.json`.

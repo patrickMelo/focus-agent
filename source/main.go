@@ -153,7 +153,7 @@ func saveConfigKey(projectDirectory, key string, value any) error {
 }
 
 // version is Focus's own version, shown on the page and at start.
-const version = "v1.1"
+const version = "v1.1.1"
 
 const defaultServerURL = "http://127.0.0.1:8080"
 

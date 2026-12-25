@@ -1355,7 +1355,7 @@ summary::-webkit-details-marker {
 }
 
 /* The lines the model was not shown are dimmed. */
-.numbered-code .unseen {
+.tool-display .unseen {
 	opacity: 0.45;
 }
 
