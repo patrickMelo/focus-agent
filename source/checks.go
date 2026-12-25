@@ -1,14 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
+
+	tools "github.com/patrickMelo/focus-tools/package"
 )
 
 // Checks on the model's calls before they run, for the mistakes small
@@ -21,19 +22,12 @@ const (
 	// it, or when the same call already failed this many times in the turn.
 	maxSameCallsInARow  = 2
 	maxSameCallFailures = 2
-
-	// A look at the same thing is refused after this many in a turn with
-	// nothing changed in between: the result is already in the context.
-	maxSameLooks = 2
 )
 
 // repeatRefusal starts the result of a call refused as a repeat. It did not
 // fail, so it does not count as a failure: the same call must work again
 // once something changed.
 const repeatRefusal = "Error: you made this exact call"
-
-// lookingTools only look: a call to any other may change what they show.
-var lookingTools = append(slices.Clone(untrustedToolNames), "focus__web_search", "focus__fetch", "focus__skill")
 
 // toolNameAliases are names models know from other agents, for the tool
 // that does the same here.
@@ -55,15 +49,15 @@ var toolNameAliases = map[string]string{
 // offeredToolNames are the names of the tools the model was offered this
 // turn: a subagent's, when parent names its call, as it has fewer.
 func (agent *Agent) offeredToolNames(parent string) []string {
-	tools := agent.tools
+	schemas := agent.tools
 
 	if parent != "" {
-		tools = agent.subagentTools()
+		schemas = agent.subagentTools()
 	}
 
 	var names []string
 
-	for _, schema := range tools {
+	for _, schema := range schemas {
 		if name := schemaToolName(schema); name != "" {
 			names = append(names, name)
 		}
@@ -256,11 +250,12 @@ func wholeNumber(value json.RawMessage) (int, bool) {
 }
 
 // callLog is what one conversation, the main one or a subagent's, did with
-// its calls in this turn.
+// its calls in this turn. It covers the tools outside the library, such as
+// MCP tools: the library refuses repeats of its own commands, and knows
+// better when nothing changed.
 type callLog struct {
 	recent   []string       // the last calls, newest last
 	failures map[string]int // how often each call failed
-	looks    map[string]int // how often each look succeeded since the last call that may change something
 }
 
 func callKey(call ToolCall) string {
@@ -268,9 +263,8 @@ func callKey(call ToolCall) string {
 }
 
 // repeatedCallResult refuses a call the model keeps making: one that
-// already failed maxSameCallFailures times in this turn, the same as the
-// calls just before it, or a look made maxSameLooks times with nothing
-// changed since.
+// already failed maxSameCallFailures times in this turn, or the same as the
+// calls just before it.
 func (agent *Agent) repeatedCallResult(call ToolCall, parent string) string {
 	log := agent.callLogs[parent]
 
@@ -288,23 +282,16 @@ func (agent *Agent) repeatedCallResult(call ToolCall, parent string) string {
 		return fmt.Sprintf("%s %d times in a row, and nothing changed in between. Use the result you have, or do something else.", repeatRefusal, maxSameCallsInARow)
 	}
 
-	if log.looks[key] >= maxSameLooks {
-		return fmt.Sprintf("%s %d times in this turn, and nothing changed since. Its result is above: use it, or look at something else.", repeatRefusal, log.looks[key])
-	}
-
 	return ""
 }
 
-// forgetLooks forgets the looks of one conversation, once their results
+// forgetLooks forgets what one conversation was shown, once its results
 // were pruned away: the model may need to look again.
 func (agent *Agent) forgetLooks(parent string) {
-	if log := agent.callLogs[parent]; log != nil {
-		clear(log.looks)
-	}
+	agent.conversations[parent].Forget()
 }
 
-// noteCall records a call and its result, for repeatedCallResult and for
-// the files the model has read.
+// noteCall records a call and its result, for repeatedCallResult.
 func (agent *Agent) noteCall(call ToolCall, result, parent string) {
 	if agent.callLogs == nil {
 		agent.callLogs = map[string]*callLog{}
@@ -313,14 +300,19 @@ func (agent *Agent) noteCall(call ToolCall, result, parent string) {
 	log := agent.callLogs[parent]
 
 	if log == nil {
-		log = &callLog{failures: map[string]int{}, looks: map[string]int{}}
+		log = &callLog{failures: map[string]int{}}
 		agent.callLogs[parent] = log
 	}
 
-	// A call that never ran changed nothing and showed nothing: it is not
-	// a look, and the model has not seen the file it names.
+	// A call that never ran changed nothing.
 	if !hasRun(result) {
 		return
+	}
+
+	// A tool the library does not run may have changed what its commands
+	// show, even when it failed or stopped halfway.
+	if !isRunByLibrary(call.Name) {
+		agent.conversations[parent].Changed()
 	}
 
 	key := callKey(call)
@@ -330,29 +322,8 @@ func (agent *Agent) noteCall(call ToolCall, result, parent string) {
 		log.recent = log.recent[1:]
 	}
 
-	isLook := slices.Contains(lookingTools, call.Name)
-
-	if !isLook {
-		clear(log.looks)
-	}
-
-	if strings.HasPrefix(result, "Error:") {
-		if !strings.HasPrefix(result, repeatRefusal) {
-			log.failures[key]++
-		}
-
-		return
-	}
-
-	if isLook {
-		log.looks[key]++
-	}
-
-	// What the model read or wrote itself is what it knows the file holds.
-	if call.Name == "focus__read" || call.Name == "focus__edit" || call.Name == "focus__write" {
-		if path := agent.callFilePath(call); path != "" {
-			agent.noteFileSeen(path, parent)
-		}
+	if strings.HasPrefix(result, "Error:") && !strings.HasPrefix(result, repeatRefusal) {
+		log.failures[key]++
 	}
 }
 
@@ -362,198 +333,44 @@ func hasRun(result string) bool {
 	return !strings.HasPrefix(result, "Skipped:") && result != deniedResult && result != stoppedResult
 }
 
-// fileStamp tells whether a file changed since the model saw it.
-type fileStamp struct {
-	modified time.Time
-	size     int64
-}
-
-// callFilePath is where the file a call names really is, or empty.
-func (agent *Agent) callFilePath(call ToolCall) string {
-	if path := callPath(call); path != "" {
-		return realPath(agent.directory, path)
-	}
-
-	return ""
-}
-
-func (agent *Agent) noteFileSeen(path, parent string) {
-	info, err := os.Stat(path)
-
-	if err != nil {
-		return
-	}
-
-	if agent.seenFiles == nil {
-		agent.seenFiles = map[string]fileStamp{}
-	}
-
-	agent.seenFiles[parent+"\x00"+path] = fileStamp{modified: info.ModTime(), size: info.Size()}
-}
-
-// unreadFileResult refuses to edit or replace a file the model has not read
-// in this conversation, or one that changed since: a small model otherwise
-// edits from memory, or from a version that is gone. A new file needs no
-// reading.
-func (agent *Agent) unreadFileResult(call ToolCall, parent string) string {
-	if call.Name != "focus__edit" && call.Name != "focus__write" {
-		return ""
-	}
-
-	path := agent.callFilePath(call)
-	info, err := os.Stat(path)
-
-	if path == "" || err != nil || info.IsDir() {
-		return ""
-	}
-
-	stamp, isSeen := agent.seenFiles[parent+"\x00"+path]
-
-	if !isSeen {
-		return fmt.Sprintf("Error: read %s with focus__read before changing it, so the change fits what it holds now.", callPath(call))
-	}
-
-	if !stamp.modified.Equal(info.ModTime()) || stamp.size != info.Size() {
-		return fmt.Sprintf("Error: %s changed since you read it. Read it again before changing it.", callPath(call))
-	}
-
-	return ""
-}
-
 // checkCall runs the checks in this file before a call is approved and
 // run. It returns the call as it should run, with its arguments made exact,
-// or the result that refuses it.
-func (agent *Agent) checkCall(call ToolCall, parent string) (ToolCall, string) {
-	if tool := findTool(call.Name); tool != nil {
+// or the result that refuses it. For a built-in command it also returns the
+// prepared call, which is the one that runs once approved.
+func (agent *Agent) checkCall(call ToolCall, parent string) (ToolCall, *tools.Call, string) {
+	var prepared *tools.Call
+
+	if tool := findTool(call.Name); tool != nil && tool.Command != nil {
+		caller := agent.commandCaller(parent)
+		commandCall, refusal := prepareCommand(call, caller)
+
+		if refusal != "" {
+			return call, nil, refusal
+		}
+
+		call.Arguments = string(commandCall.Arguments)
+
+		// Refused now, the user is not asked about a call that would only
+		// be refused once approved.
+		if err := checkBuiltinCommand(context.Background(), agent.directory, commandCall, caller); err != nil {
+			return call, nil, problemText(err, caller)
+		}
+
+		prepared = &commandCall
+	} else if tool != nil {
 		arguments, err := checkArguments(tool, call.Arguments)
 
 		if err != nil {
-			return call, "Error: " + err.Error()
+			return call, nil, "Error: " + err.Error()
 		}
 
 		call.Arguments = arguments
 	}
 
-	if result := agent.repeatedCallResult(call, parent); result != "" {
-		return call, result
+	// The library refuses repeated calls of its own commands.
+	if result := agent.repeatedCallResult(call, parent); result != "" && prepared == nil {
+		return call, nil, result
 	}
 
-	if result := agent.unreadFileResult(call, parent); result != "" {
-		return call, result
-	}
-
-	return call, agent.placeholderResult(call)
-}
-
-// placeholderResult refuses a write or edit whose new text has a line
-// such as "// ... rest of the code unchanged", which a small model writes
-// for code it leaves out: the code would be lost. A line the file already
-// has is the file's own.
-func (agent *Agent) placeholderResult(call ToolCall) string {
-	var arguments struct {
-		Content   string `json:"content"`
-		NewString string `json:"new_string"`
-	}
-
-	if (call.Name != "focus__write" && call.Name != "focus__edit") || json.Unmarshal([]byte(call.Arguments), &arguments) != nil {
-		return ""
-	}
-
-	oldContent, err := os.ReadFile(agent.callFilePath(call))
-
-	if err != nil {
-		return ""
-	}
-
-	newText, how := arguments.Content, "focus__write replaces the whole file, so that code would be lost. Use focus__edit for each change instead."
-
-	if call.Name == "focus__edit" {
-		newText, how = arguments.NewString, "focus__edit puts new_string in exactly as written, so that code would be lost. Give the whole new text, or a smaller old_string."
-	}
-
-	oldLines := map[string]bool{}
-
-	for _, line := range strings.Split(string(oldContent), "\n") {
-		oldLines[strings.TrimSpace(line)] = true
-	}
-
-	for position, line := range strings.Split(newText, "\n") {
-		if isPlaceholderLine(line) && !oldLines[strings.TrimSpace(line)] {
-			return fmt.Sprintf("Error: line %d of the new text, %q, stands for code it leaves out. %s", position+1, strings.TrimSpace(line), how)
-		}
-	}
-
-	return ""
-}
-
-// isPlaceholderLine tells a line that stands for left-out code, such as
-// "// ... existing code ..." or "# rest of the file unchanged": it names
-// code and says it is left out. A bare "..." is not one, as Python and
-// other languages use it.
-func isPlaceholderLine(line string) bool {
-	text := strings.ToLower(strings.TrimSpace(line))
-	text = strings.TrimSpace(strings.Trim(text, "/#*-<>!;{}()[] \t"))
-
-	// A placeholder is prose, which may hold an aside in brackets, as in
-	// "... (existing code) ...". Code such as existing.push(...items),
-	// others = [...others, item] or Python's remaining = ... is not one.
-	if text == "" || len(text) > 100 || looksLikeCode(text) {
-		return false
-	}
-
-	hasEllipsis := strings.Contains(text, "...") || strings.Contains(text, "…")
-	words := strings.Trim(text, ".…()[] ")
-
-	saysLeftOut := hasEllipsis || slices.ContainsFunc([]string{"unchanged", "as before", "omitted", "remains the same", "stays the same", "goes here"}, func(phrase string) bool {
-		return strings.Contains(words, phrase)
-	})
-
-	// Whole words only: "other" must not take in "otherwise", nor "more"
-	// "moreover".
-	namesCode := slices.ContainsFunc([]string{"rest of", "the rest of", "remaining", "existing", "previous", "other", "same", "unchanged", "more"}, func(start string) bool {
-		rest, isStart := strings.CutPrefix(words, start)
-
-		return isStart && (rest == "" || !isWordCharacter(rest[0]))
-	})
-
-	return saysLeftOut && namesCode
-}
-
-// looksLikeCode tells code from prose by an assignment, a bracket right
-// after a name, as in push( or items[, or a spread right inside one, as in
-// [...items].
-func looksLikeCode(text string) bool {
-	if strings.Contains(text, "=") {
-		return true
-	}
-
-	for position := 0; position < len(text); position++ {
-		if !strings.ContainsRune("([{", rune(text[position])) {
-			continue
-		}
-
-		if position > 0 && isWordCharacter(text[position-1]) {
-			return true
-		}
-
-		if strings.HasPrefix(text[position+1:], "...") {
-			return true
-		}
-	}
-
-	return false
-}
-
-func isWordCharacter(character byte) bool {
-	return character == '_' || character >= '0' && character <= '9' || character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z'
-}
-
-// forgetSeenFiles forgets what one conversation has read, once its reads
-// were pruned away: the model must read a file again before it edits it.
-func (agent *Agent) forgetSeenFiles(parent string) {
-	for key := range agent.seenFiles {
-		if strings.HasPrefix(key, parent+"\x00") {
-			delete(agent.seenFiles, key)
-		}
-	}
+	return call, prepared, ""
 }

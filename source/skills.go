@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	tools "github.com/patrickMelo/focus-tools/package"
 )
 
 // A skill is a folder in .focus/skills holding a SKILL.md, in the format
@@ -21,12 +23,11 @@ import (
 // task matches one.
 
 const (
-	skillsDirectoryName   = "skills"
-	skillFileName         = "SKILL.md"
-	maxSkillBytes         = 64 * 1024
-	maxDescriptionBytes   = 1024
-	skillInstructionBytes = skillOutputBytes - 400
-	skillsHeading         = "\n\n## Skills\n\nBefore a task, check whether one of these skills matches it. If one does, load it with focus__skill first and follow it.\n\n"
+	skillsDirectoryName = "skills"
+	skillFileName       = "SKILL.md"
+	maxSkillBytes       = 64 * 1024
+	maxDescriptionBytes = 1024
+	skillsHeading       = "\n\n## Skills\n\nBefore a task, check whether one of these skills matches it. If one does, load it with focus__skill first and follow it.\n\n"
 )
 
 // The format allows lowercase letters, digits and hyphens.
@@ -528,18 +529,32 @@ func (store *SkillStore) promptSection() string {
 }
 
 // runSkill returns a skill's instructions to the model.
-func runSkill(ctx context.Context, directory string, rawArguments json.RawMessage) (string, error) {
-	var arguments struct {
-		Name string `json:"name"`
-	}
+var skillTool = Tool{
+	Summary:  "Loads a skill's instructions. Off, the skills list leaves the prompt too.",
+	Approval: "Runs without asking.",
+	Name:     "focus__skill",
+	Command:  &skillCommand,
+}
 
-	if err := decodeArguments(rawArguments, &arguments); err != nil {
-		return "", err
-	}
+type skillArguments struct {
+	Name string `json:"name" min:"1" kind:"symbol" help:"For example: release-notes"`
+}
 
+var skillCommand = tools.New(tools.Definition[skillArguments]{
+	Name:        "skill",
+	Description: "Load a skill's instructions, before a task it matches.",
+	Effect:      tools.Reads,
+	Local:       true,
+	Run:         runSkill,
+})
+
+// runSkill returns the whole instructions. The runner shows a long skill in
+// parts, at skillOutputBytes or the output limit if that is higher, and the
+// model reads on with focus__read_rest.
+func runSkill(ctx context.Context, arguments skillArguments) (tools.Result, error) {
 	usableSkills := skillStore.Usable()
 	position := slices.IndexFunc(usableSkills, func(skill Skill) bool {
-		return skill.Name == strings.TrimSpace(arguments.Name)
+		return skill.Name == arguments.Name
 	})
 
 	if position < 0 {
@@ -550,47 +565,16 @@ func runSkill(ctx context.Context, directory string, rawArguments json.RawMessag
 		}
 
 		if len(names) == 0 {
-			return "", fmt.Errorf("there is no skill called %q, and no skills are available.", arguments.Name)
+			return tools.Result{}, &tools.Problem{What: fmt.Sprintf("there is no skill called %q, and no skills are available", arguments.Name), Next: "Do the task without one"}
 		}
 
-		return "", fmt.Errorf("there is no skill called %q. The available skills are: %s.", arguments.Name, strings.Join(names, ", "))
+		return tools.Result{}, &tools.Problem{What: fmt.Sprintf("there is no skill called %q", arguments.Name), Next: "The available skills are: " + strings.Join(names, ", ")}
 	}
 
 	skill := usableSkills[position]
 	folder := filepath.ToSlash(filepath.Join(focusDirectoryName, skillsDirectoryName, skill.Name))
-	instructions := skill.Instructions
-	var endNote string
+	header := fmt.Sprintf("Skill %s. Its folder is %s; paths in these instructions are relative to it.", skill.Name, folder)
+	instructions := tools.Block{Kind: tools.MarkdownBlock, Text: skill.Instructions, Path: folder + "/" + skillFileName}
 
-	// Too long for one result: the model reads the rest itself.
-	if len(instructions) > skillInstructionBytes {
-		cutAt := strings.LastIndex(instructions[:skillInstructionBytes], "\n")
-		nextLine := skill.instructionsLine + strings.Count(instructions[:max(cutAt, 0)], "\n") + 1
-
-		// One line longer than the limit is cut inside it, on a character
-		// boundary, and the rest is read from that same line.
-		if cutAt <= 0 {
-			cutAt = len(strings.ToValidUTF8(instructions[:skillInstructionBytes], ""))
-			nextLine = skill.instructionsLine
-		}
-
-		instructions = instructions[:cutAt]
-		endNote = fmt.Sprintf("\n\n[The instructions continue. Read %s/%s with offset %d for the rest.]", folder, skillFileName, nextLine)
-	}
-
-	header := fmt.Sprintf("Skill %s. Its folder is %s; paths in these instructions are relative to it.\n\n", skill.Name, folder)
-
-	return header + instructions + endNote, nil
-}
-
-var skillTool = Tool{
-	Summary:  "Loads a skill's instructions. Off, the skills list leaves the prompt too.",
-	Approval: "Runs without asking.",
-	Name:     "focus__skill",
-	Run:      runSkill,
-	Schema: json.RawMessage(`{"type":"function","function":{
-		"name":"focus__skill",
-		"description":"Load a skill's instructions, before a task it matches.",
-		"parameters":{"type":"object","properties":{
-			"name":{"type":"string","description":"For example: release-notes"}
-		},"required":["name"]}}}`),
+	return tools.Result{Text: header, Blocks: []tools.Block{instructions}, Short: "Loaded the skill " + skill.Name}, nil
 }

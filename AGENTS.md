@@ -36,7 +36,7 @@ The go-check skill runs format, vet, test and build.
 
 Commands run with the user's own rights; there is no sandbox. Folder trust and approvals keep the user safe, so keep these true:
 
-- Start commands and MCP servers only through `shellProcess` or `programProcess` (`source/process.go`).
+- Start commands and MCP servers only through the library's `tools.Program`. It runs them in a process group of their own, which Stop ends with everything they started.
 - A tool that changes or sends something sets `NeedsApproval: true`. An allow rule can let it run without asking. A change to AGENTS.md always asks (`changesInstructions`).
 - A tool that writes, moves or deletes resolves its path with `resolveWritablePath`. It keeps the tool inside the project and out of `.focus` and the hooks and config of every `.git`.
 - A tool that reads, lists or searches resolves its path with `resolveLookingPath`. It keeps the tool out of `.focus`, except `.focus/skills`.
@@ -83,15 +83,15 @@ All Go files are in `source/`.
 - `subagent.go`: subagents. Records with a `parent` belong to a subagent and never reach the main model.
 - `profile.go`: the Build and Research profiles, each with its own session and system prompt; every setting is shared. Also `focus__switch`, which carries a brief or findings to the other profile. One turn runs at a time across both.
 - `tools.go`: the list of built-in tools, and `focus__shell`. Each tool is defined next to its code, with the texts the Tools page shows.
+- `commands.go`: the runner of the shared tools library (`github.com/patrickMelo/focus-tools`), which runs every built-in tool but `focus__switch` and the subagent tool.
 - `files.go`: the file tools, and the page's read-only file viewer.
 - `web.go`: `focus__web_search` and `focus__fetch`. `webcache.go`: fetched pages and searches kept in memory for a while.
 - `mcp.go`: MCP servers.
 - `skills.go`: skills and `focus__skill`.
 - `approval.go`: the allow rules for calls that run without asking.
-- `checks.go`, `edits.go`: catch a small model's usual mistakes, such as a tool under another name, arguments that are not JSON, editing a file not read, a placeholder for left-out code, the same call again and again, and line numbers copied into `focus__edit`.
+- `checks.go`: catches a small model's usual mistakes before a call is approved, such as a tool under another name, and the same call again and again for the tools outside the library. For a built-in command it runs the library's `Check` there too, which catches the rest: arguments that are not JSON, a repeat, line numbers copied into `focus__edit`, and the edit and write commands' own checks for a file not read and a placeholder for left-out code.
 - `images.go`: images pasted or read by `focus__read`, kept in `.focus/images`.
 - `instructions.go`: puts AGENTS.md and the skill list in the system prompt, and writes the texts the page edits.
-- `process.go`: starts commands and MCP servers in a process group that Stop ends.
 - `session.go`: the sessions, one JSON record per line, and their archive.
 - `stats.go`: the session's stats, counted from its records.
 - `trust.go`: folder trust and MCP trust.

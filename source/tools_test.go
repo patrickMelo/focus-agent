@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	tools "github.com/patrickMelo/focus-tools/package"
 )
 
 func callTool(test *testing.T, directory, toolName string, arguments map[string]any) string {
@@ -46,14 +48,14 @@ func readTestFile(test *testing.T, directory, fileName string) string {
 }
 
 func TestSchemasAreValidJSON(test *testing.T) {
-	for _, tool := range tools {
+	for _, tool := range builtinTools {
 		var schema struct {
 			Function struct {
 				Name string `json:"name"`
 			} `json:"function"`
 		}
 
-		if err := json.Unmarshal(tool.Schema, &schema); err != nil {
+		if err := json.Unmarshal(toolSchema(&tool), &schema); err != nil {
 			test.Errorf("%s: %v", tool.Name, err)
 		}
 
@@ -74,10 +76,10 @@ func TestEdit(test *testing.T) {
 		wantContent string
 	}{
 		{"success", "three", "four", "Edited f.txt.", "one\ntwo\ntwo\nfour\n"},
-		{"not found", "five", "six", "was not found", original},
-		{"several matches", "two", "2", "appears 2 times", original},
-		{"empty old_string", "", "x", "old_string is empty", original},
-		{"identical", "one", "one", "identical", original},
+		{"not found", "five", "six", "is not there", original},
+		{"several matches", "two", "2", "is there 2 times", original},
+		{"empty old_string", "", "x", "old_string has 0 characters", original},
+		{"identical", "one", "one", "same as the old", original},
 	}
 
 	for _, testCase := range testCases {
@@ -134,13 +136,12 @@ func TestRead(test *testing.T) {
 		arguments map[string]any
 		want      string
 	}{
-		{"whole file", map[string]any{"path": "f.txt"}, "1\ta\n2\tb\n3\tc\n4\td\n"},
-		{"range", map[string]any{"path": "f.txt", "offset": 2, "limit": 2}, "2\tb\n3\tc\n[showing lines 2-3 of 4. To continue, focus__read with offset 4. Or find the part you need with focus__search, and read around it with offset and limit.]"},
-		{"offset to end", map[string]any{"path": "f.txt", "offset": 4}, "4\td\n"},
-		{"offset past end", map[string]any{"path": "f.txt", "offset": 9}, "Error: offset 9 is past the end of the file, which has 4 lines. Use a smaller offset."},
-		{"empty", map[string]any{"path": "empty.txt"}, "[the file is empty]"},
-		{"binary", map[string]any{"path": "binary"}, "Error: binary is a binary file and cannot be read as text. Look at it with focus__shell, using file or xxd."},
-		{"directory", map[string]any{"path": "."}, "Error: . is a directory. List it with focus__list."},
+		{"whole file", map[string]any{"path": "f.txt"}, "1\ta\n2\tb\n3\tc\n4\td"},
+		{"offset to end", map[string]any{"path": "f.txt", "offset": 4}, "4\td\n[note: lines 4-4 of 4: the end.]"},
+		{"offset past end", map[string]any{"path": "f.txt", "offset": 9}, "Error: offset 9 is past the end: there are 4 lines. Use a smaller offset."},
+		{"empty", map[string]any{"path": "empty.txt"}, "The file is empty."},
+		{"binary", map[string]any{"path": "binary"}, "Error: binary is a binary file and cannot be read as text. To look at it with file or xxd, call focus__shell."},
+		{"directory", map[string]any{"path": "."}, "Error: . is a directory. To see what is in it, call focus__list with path \".\"."},
 	}
 
 	for _, testCase := range testCases {
@@ -167,7 +168,7 @@ func TestReadLargeFileStopsAtWholeLines(test *testing.T) {
 		test.Errorf("result is %d bytes, over the cap of %d", len(result), outputLimit())
 	}
 
-	if strings.Contains(result, "bytes omitted") {
+	if strings.Contains(result, "omitted") {
 		test.Error("the middle of the file was cut out")
 	}
 
@@ -177,7 +178,7 @@ func TestReadLargeFileStopsAtWholeLines(test *testing.T) {
 
 	var firstLine, lastLine, totalLines, nextOffset int
 	closingNote := result[strings.LastIndex(result, "["):]
-	_, err := fmt.Sscanf(closingNote, "[showing lines %d-%d of %d. To continue, focus__read with offset %d.", &firstLine, &lastLine, &totalLines, &nextOffset)
+	_, err := fmt.Sscanf(closingNote, "[note: lines %d-%d of %d. To read on, call this again with offset %d", &firstLine, &lastLine, &totalLines, &nextOffset)
 
 	if err != nil {
 		test.Fatalf("closing note %q: %v", closingNote, err)
@@ -204,10 +205,10 @@ func TestShell(test *testing.T) {
 		command string
 		want    string
 	}{
-		{"output", "echo hello", "hello\n"},
-		{"runs in the project directory", "ls", "marker.txt\n"},
-		{"stderr and exit code", "echo oops >&2; exit 3", "oops\n\n[exit code 3]"},
-		{"no output", "true", "[no output]"},
+		{"output", "echo hello", "hello"},
+		{"runs in the project directory", "ls", "marker.txt"},
+		{"stderr and exit code", "echo oops >&2; exit 3", "This failed: exit 3.\noops"},
+		{"no output", "true", "The command printed nothing."},
 	}
 
 	for _, testCase := range testCases {
@@ -219,30 +220,23 @@ func TestShell(test *testing.T) {
 	}
 }
 
+// A long output keeps its start and its end, and says which lines are
+// left out, once.
 func TestShellOutputIsCapped(test *testing.T) {
 	result := callTool(test, test.TempDir(), "focus__shell", map[string]any{"command": "echo START; seq 1 100000; echo END"})
 
-	if len(result) > outputLimit()+100 {
+	if len(result) > outputLimit() {
 		test.Errorf("result is %d bytes", len(result))
 	}
 
-	if !strings.HasPrefix(result, "START\n") || !strings.HasSuffix(result, "END\n") || !strings.Contains(result, "bytes omitted") {
-		test.Errorf("head, tail or marker missing: %q ... %q", result[:40], result[len(result)-40:])
-	}
-
-	// One marker, counting nearly all of seq's 588 KB.
-	var omittedBytes int
-
-	if strings.Count(result, "bytes omitted") != 1 {
-		test.Errorf("the output was cut more than once: %d markers", strings.Count(result, "bytes omitted"))
-	} else if _, err := fmt.Sscanf(result[strings.Index(result, "[... "):], "[... %d bytes omitted", &omittedBytes); err != nil || omittedBytes < 500_000 {
-		test.Errorf("the marker counts %d bytes (%v)", omittedBytes, err)
+	if !strings.HasPrefix(result, "START\n") || !strings.HasSuffix(result, "\nEND") || strings.Count(result, "are not shown") != 1 {
+		test.Errorf("head, tail or note missing: %q ... %q", result[:40], result[len(result)-40:])
 	}
 }
 
 func TestShellTimeoutKillsProcessGroup(test *testing.T) {
 	startTime := time.Now()
-	result, err := runCommand(context.Background(), test.TempDir(), "echo before; sleep 30 & sleep 30", 200*time.Millisecond)
+	result, err := shellOutput(context.Background(), test.TempDir(), "echo before; sleep 30 & sleep 30", 200*time.Millisecond)
 
 	if err != nil {
 		test.Fatal(err)
@@ -252,7 +246,7 @@ func TestShellTimeoutKillsProcessGroup(test *testing.T) {
 		test.Errorf("took %s", elapsed)
 	}
 
-	if !strings.HasPrefix(result, "before\n") || !strings.Contains(result, "[killed: no result after 200ms") {
+	if !strings.Contains(result, "stopped after 200ms") || !strings.HasSuffix(result, "\nbefore") {
 		test.Errorf("result %q", result)
 	}
 }
@@ -261,13 +255,13 @@ func TestShellStoppedByUser(test *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(200*time.Millisecond, cancel)
 
-	result, err := runCommand(ctx, test.TempDir(), "sleep 30", time.Minute)
+	result, err := shellOutput(ctx, test.TempDir(), "sleep 30", time.Minute)
 
 	if err != nil {
 		test.Fatal(err)
 	}
 
-	if result != "[stopped by the user]" {
+	if !strings.HasPrefix(result, "Error: the call was stopped before it finished") {
 		test.Errorf("result %q", result)
 	}
 }
@@ -320,7 +314,7 @@ func TestShellStopEndsBackgroundChildren(test *testing.T) {
 	finished := make(chan struct{})
 
 	go func() {
-		runCommand(ctx, directory, "sleep 30 & echo $! > child.pid; wait", time.Minute)
+		shellOutput(ctx, directory, "sleep 30 & echo $! > child.pid; wait", time.Minute)
 		close(finished)
 	}()
 
@@ -335,7 +329,7 @@ func TestShellStopEndsBackgroundChildren(test *testing.T) {
 func TestShellEndsBackgroundChildrenWhenDone(test *testing.T) {
 	directory := test.TempDir()
 
-	runCommand(context.Background(), directory, "sleep 30 & echo $! > child.pid", time.Minute)
+	shellOutput(context.Background(), directory, "sleep 30 & echo $! > child.pid", time.Minute)
 
 	expectEnded(test, childPid(test, directory))
 }
@@ -344,7 +338,7 @@ func TestShellEndsBackgroundChildrenWhenDone(test *testing.T) {
 func TestShellEnvironment(test *testing.T) {
 	test.Setenv("FOCUS_TEST_VARIABLE", "kept")
 
-	if result := callTool(test, test.TempDir(), "focus__shell", map[string]any{"command": "echo $FOCUS_TEST_VARIABLE"}); result != "kept\n" {
+	if result := callTool(test, test.TempDir(), "focus__shell", map[string]any{"command": "echo $FOCUS_TEST_VARIABLE"}); result != "kept" {
 		test.Errorf("result %q", result)
 	}
 }
@@ -361,7 +355,7 @@ func TestRunToolErrors(test *testing.T) {
 		test.Errorf("malformed arguments: %q", result)
 	}
 
-	if result := runTool(ctx, directory, ToolCall{Name: "focus__read", Arguments: "{}"}); result != "Error: path is required." {
+	if result := runTool(ctx, directory, ToolCall{Name: "focus__read", Arguments: "{}"}); !strings.HasPrefix(result, "Error: path is missing.") {
 		test.Errorf("missing path: %q", result)
 	}
 }
@@ -490,8 +484,8 @@ func TestUnknownToolDoesNotAsk(test *testing.T) {
 func TestToolsHavePageTexts(test *testing.T) {
 	event := (&Agent{}).ToolsEvent()
 
-	if len(event.BuiltInTools) != len(tools) {
-		test.Fatalf("%d tools sent, %d defined", len(event.BuiltInTools), len(tools))
+	if len(event.BuiltInTools) != len(builtinTools) {
+		test.Fatalf("%d tools sent, %d defined", len(event.BuiltInTools), len(builtinTools))
 	}
 
 	for _, tool := range event.BuiltInTools {
@@ -511,9 +505,9 @@ func TestEditNearMisses(test *testing.T) {
 	}{
 		{"exact", "\t\tstart()  ", "\t\tbegin()", "package main\n\nfunc main() {\n\tif ready {\n\t\tbegin()\n\t}\n}\n", ""},
 		{"line numbers", "4\t\tif ready {\n5\t\t\tstart()  ", "4\t\tif ready {\n5\t\t\tbegin()", "package main\n\nfunc main() {\n\tif ready {\n\t\tbegin()\n\t}\n}\n", "line numbers"},
-		{"spaces for tabs", "    if ready {\n        start()\n    }", "    if ready {\n        begin()\n        log()\n    }", "package main\n\nfunc main() {\n\tif ready {\n\t\tbegin()\n\t\tlog()\n\t}\n}\n", "whitespace"},
-		{"removed lines", "    if ready {\n        start()\n    }\n", "", "package main\n\nfunc main() {\n}\n", "whitespace"},
-		{"blank line", "  start()\n}", "  begin()\n\n  log()\n}", "package main\n\nfunc main() {\n\tif ready {\n\t\tbegin()\n\n\t\tlog()\n\t}\n}\n", "whitespace"},
+		{"spaces for tabs", "    if ready {\n        start()\n    }", "    if ready {\n        begin()\n        log()\n    }", "package main\n\nfunc main() {\n\tif ready {\n\t\tbegin()\n\t\tlog()\n\t}\n}\n", "spaces"},
+		{"removed lines", "    if ready {\n        start()\n    }\n", "", "package main\n\nfunc main() {\n}\n", "spaces"},
+		{"blank line", "  start()\n}", "  begin()\n\n  log()\n}", "package main\n\nfunc main() {\n\tif ready {\n\t\tbegin()\n\n\t\tlog()\n\t}\n}\n", "spaces"},
 		{"line numbers and a new line", "4\t\tif ready {\n5\t\t\tstart()  ", "4\t\tif ready {\n\t\tbegin()\n5\t\t\tstart()  ", "package main\n\nfunc main() {\n\tif ready {\n\t\tbegin()\n\t\tstart()  \n\t}\n}\n", "line numbers"},
 	}
 
@@ -543,7 +537,7 @@ func TestEditNearMisses(test *testing.T) {
 	writeTestFile(test, directory, "twice.go", "\tx := 1\n  x := 1\n")
 	result = callTool(test, directory, "focus__edit", map[string]any{"path": "twice.go", "old_string": "x := 1 ", "new_string": "x := 2"})
 
-	if !strings.Contains(result, "appears 2 times") {
+	if !strings.Contains(result, "is there 2 times") {
 		test.Errorf("two loose matches: %q", result)
 	}
 
@@ -552,7 +546,8 @@ func TestEditNearMisses(test *testing.T) {
 	}
 }
 
-// The loose matches keep the file as it was around the match.
+// The loose matches keep the file as it was around the match. These are
+// the cases Focus met before the library, kept to check it on them.
 func TestEditLooseMatchEdges(test *testing.T) {
 	cases := []struct {
 		name, content, oldString, newString, want string
@@ -563,21 +558,21 @@ func TestEditLooseMatchEdges(test *testing.T) {
 	}
 
 	for _, testCase := range cases {
-		match, err := findEdit(testCase.content, testCase.oldString, testCase.newString, "file")
+		replaced, err := tools.Replace(testCase.content, testCase.oldString, testCase.newString)
 
 		if err != nil {
 			test.Errorf("%s: %v", testCase.name, err)
 			continue
 		}
 
-		if got := testCase.content[:match.start] + match.replacement + testCase.content[match.end:]; got != testCase.want {
+		if got := replaced.Text; got != testCase.want {
 			test.Errorf("%s: %q, want %q", testCase.name, got, testCase.want)
 		}
 	}
 
 	// Line numbers alone are no text to find.
 	for _, content := range []string{"a\nb\n", ""} {
-		if _, err := findEdit(content, "12\t", "x", "file"); err == nil || !strings.Contains(err.Error(), "not found") {
+		if _, err := tools.Replace(content, "12\t", "x"); err == nil {
 			test.Errorf("only line numbers in %q: %v", content, err)
 		}
 	}
@@ -589,7 +584,23 @@ func TestEditOverlappingMatches(test *testing.T) {
 	writeTestFile(test, directory, "main.go", "}\n}\n}\n")
 	result := callTool(test, directory, "focus__edit", map[string]any{"path": "main.go", "old_string": "}\n}\n", "new_string": "}\n"})
 
-	if !strings.Contains(result, "appears 2 times") || readTestFile(test, directory, "main.go") != "}\n}\n}\n" {
+	if !strings.Contains(result, "is there 2 times") || readTestFile(test, directory, "main.go") != "}\n}\n}\n" {
 		test.Errorf("overlapping matches: %q", result)
 	}
+}
+
+// shellOutput runs a command through focus__shell with its own time limit,
+// as the setting allows no less than 10 seconds.
+func shellOutput(ctx context.Context, directory, command string, timeout time.Duration) (string, error) {
+	arguments, _ := json.Marshal(map[string]string{"command": command})
+	prepared, err := builtinRunner.Prepare("shell", arguments)
+
+	if err != nil {
+		return "", err
+	}
+
+	prepared.Command.Timeout = timeout
+	ctx = context.WithValue(ctx, projectKey{}, directory)
+
+	return builtinRunner.Run(ctx, prepared, commandCaller(func(string) bool { return true })).Text, nil
 }

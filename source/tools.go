@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
-	"time"
+
+	tools "github.com/patrickMelo/focus-tools/package"
 )
 
 const (
@@ -24,14 +24,18 @@ type Tool struct {
 	Schema        json.RawMessage
 	NeedsApproval bool
 	Run           func(ctx context.Context, directory string, rawArguments json.RawMessage) (string, error)
+
+	// Command is set for a tool that has moved to the tools library, which
+	// then gives its schema and runs it in place of Schema and Run.
+	Command *tools.Command
 }
 
-// tools are the built-in tools, each defined beside its code: focus__shell
+// builtinTools are the built-in tools, each defined beside its code: focus__shell
 // here, the file tools in files.go, the web tools in web.go, focus__skill
 // in skills.go and focus__subagent in subagent.go. They are in the order the
 // model has always seen them, as a new order would make its server read
 // the whole conversation again.
-var tools = []Tool{
+var builtinTools = []Tool{
 	shellTool,
 	fileReadTool,
 	fileEditTool,
@@ -45,6 +49,29 @@ var tools = []Tool{
 	fileMoveTool,
 	fileDeleteTool,
 	switchTool,
+	readRestTool,
+}
+
+// readRestTool is the library's read_rest, which reads on in a long result
+// of a command that cannot page itself. It is last, as it came last: a new
+// tool anywhere else would make the model server read the whole
+// conversation again.
+var readRestTool = Tool{
+	Summary:  "Reads on in a long result of another tool.",
+	Approval: "Runs without asking.",
+	Name:     "focus__read_rest",
+}
+
+// The runner offers read_rest among its commands; builtinRunner is made
+// from builtinTools, so the tool gets its command after both are made.
+func init() {
+	command, err := builtinRunner.Offered().Find("read_rest")
+
+	if err != nil {
+		panic(err)
+	}
+
+	findTool(readRestTool.Name).Command = &command
 }
 
 var shellTool = Tool{
@@ -52,13 +79,46 @@ var shellTool = Tool{
 	Approval:      "Asks first.",
 	Name:          "focus__shell",
 	NeedsApproval: true,
-	Run:           runShell,
-	Schema: json.RawMessage(`{"type":"function","function":{
-		"name":"focus__shell",
-		"description":"Run a shell command in the project directory, to build, run tests or use git. Look at files with focus__list and focus__search instead. Each command starts in the project directory: cd and variables do not carry over to the next. Commands cannot read input, so pass flags such as -y. The command runs with the user's own rights.",
-		"parameters":{"type":"object","properties":{
-			"command":{"type":"string","description":"For example: go test ./..."}
-		},"required":["command"]}}}`),
+	Command:       &shellCommand,
+}
+
+type shellArguments struct {
+	Command string `json:"command" min:"1" help:"For example: go test ./..."`
+}
+
+// A command can do anything the user can, also remove what cannot be
+// brought back, and reach other machines.
+var shellCommand = tools.New(tools.Definition[shellArguments]{
+	Name:        "shell",
+	Description: "Run a shell command in the project directory, to build, run tests or use git. Look at files with focus__list and focus__search instead. Each command starts in the project directory: cd and variables do not carry over to the next. Commands cannot read input, so pass flags such as -y. The command runs with the user's own rights.",
+	Effect:      tools.Destroys,
+	Describe:    describeShell,
+	Subjects:    shellSubjects,
+	Run:         runShell,
+})
+
+// describeShell shows the whole command below the line of an open card,
+// where a long one is not cut short, so the page hides it on the line.
+func describeShell(arguments shellArguments) tools.Description {
+	return tools.Description{
+		Summary: arguments.Command,
+		Preview: []tools.Block{{Kind: tools.TextBlock, Text: arguments.Command}},
+	}
+}
+
+// shellSubjects is the command itself, for the allow rules. One made of
+// several, such as a; b or a | b, cannot be told apart from what it does,
+// so no rule may allow it.
+func shellSubjects(arguments shellArguments) tools.Subjects {
+	command := strings.TrimSpace(arguments.Command)
+
+	for _, mark := range compoundShellMarks {
+		if strings.Contains(command, mark) {
+			return tools.Subjects{Unknown: true}
+		}
+	}
+
+	return tools.Subjects{List: []tools.Subject{{Kind: "command", Value: command}}}
 }
 
 // offeredTools returns the tools of the current or last turn, or, before
@@ -91,7 +151,7 @@ func (agent *Agent) TryRefreshTools() {
 // The tools of a folder the user has not trusted: they only look at the
 // project. They change, run and send nothing, so a cloned repository can be
 // looked at safely, and its files cannot reach the web.
-var untrustedToolNames = []string{"focus__read", "focus__list", "focus__search"}
+var untrustedToolNames = []string{"focus__read", "focus__list", "focus__search", "focus__read_rest"}
 
 // ToolsConfig is the tools key of the config file.
 type ToolsConfig struct {
@@ -120,7 +180,7 @@ type ToolInfo struct {
 func (agent *Agent) ToolsEvent() Event {
 	event := Event{Type: "tools"}
 
-	for _, tool := range tools {
+	for _, tool := range builtinTools {
 		event.BuiltInTools = append(event.BuiltInTools, ToolInfo{Name: tool.Name, Summary: tool.Summary, Approval: tool.Approval})
 	}
 
@@ -137,7 +197,7 @@ func (agent *Agent) ToolsEvent() Event {
 func (agent *Agent) availableTools() []json.RawMessage {
 	var schemas []json.RawMessage
 
-	for _, tool := range tools {
+	for _, tool := range builtinTools {
 		if !agent.isToolAllowed(tool.Name) {
 			continue
 		}
@@ -145,7 +205,7 @@ func (agent *Agent) availableTools() []json.RawMessage {
 		if tool.Name == switchToolName {
 			schemas = append(schemas, switchSchema(agent.profile))
 		} else {
-			schemas = append(schemas, tool.Schema)
+			schemas = append(schemas, toolSchema(&tool))
 		}
 	}
 
@@ -171,8 +231,8 @@ func (agent *Agent) isToolAllowed(name string) bool {
 // live, the user is asked first, so that text the model read cannot send it
 // off to collect them unseen.
 func needsApproval(directory string, call ToolCall) bool {
-	if call.Name == "focus__read" || call.Name == "focus__list" || call.Name == "focus__search" {
-		return !readsInsideProject(directory, callPath(call))
+	if prepared, isCommand := commandCall(call); isCommand && isLocalLook(prepared.Command) {
+		return slices.ContainsFunc(pathSubjects(prepared), func(path string) bool { return !readsInsideProject(directory, path) })
 	}
 
 	if tool := findTool(call.Name); tool != nil {
@@ -207,15 +267,22 @@ func pathRefusal(directory string, isTrusted bool, call ToolCall) string {
 
 	var err error
 
-	switch call.Name {
-	case "focus__read", "focus__list", "focus__search":
-		path := callPath(call)
-		_, err = resolveLookingPath(directory, path)
+	// A command that looks at files may only look where the folder's trust
+	// lets it.
+	if prepared, isCommand := commandCall(call); isCommand && isLocalLook(prepared.Command) {
+		for _, path := range pathSubjects(prepared) {
+			if _, err = resolveLookingPath(directory, path); err != nil {
+				break
+			}
 
-		if err == nil && !isTrusted && !readsInsideProject(directory, path) {
-			err = fmt.Errorf("%s is outside the project, and this folder is not trusted yet, so only its own files can be looked at. Look inside the project, or tell the user they can trust the folder.", path)
+			if !isTrusted && !readsInsideProject(directory, path) {
+				err = fmt.Errorf("%s is outside the project, and this folder is not trusted yet, so only its own files can be looked at. Look inside the project, or tell the user they can trust the folder.", path)
+				break
+			}
 		}
+	}
 
+	switch call.Name {
 	case "focus__edit", "focus__write":
 		_, err = resolveWritablePath(directory, arguments.Path)
 
@@ -235,9 +302,9 @@ func pathRefusal(directory string, isTrusted bool, call ToolCall) string {
 	return ""
 }
 
-// callPath is the path a call's arguments name, as the tool reads it:
-// focus__list and focus__search without one look at the project root.
-// Arguments that are not valid JSON name none.
+// callPath is the path a call's arguments name, for a tool outside the
+// library and for an image read. Arguments that are not valid JSON name
+// none.
 func callPath(call ToolCall) string {
 	var arguments struct {
 		Path string `json:"path"`
@@ -245,10 +312,6 @@ func callPath(call ToolCall) string {
 
 	if json.Unmarshal([]byte(call.Arguments), &arguments) != nil {
 		return ""
-	}
-
-	if arguments.Path == "" && (call.Name == "focus__list" || call.Name == "focus__search") {
-		return "."
 	}
 
 	return arguments.Path
@@ -267,9 +330,9 @@ func isKnownTool(name string) bool {
 }
 
 func findTool(name string) *Tool {
-	for position := range tools {
-		if tools[position].Name == name {
-			return &tools[position]
+	for position := range builtinTools {
+		if builtinTools[position].Name == name {
+			return &builtinTools[position]
 		}
 	}
 
@@ -282,7 +345,16 @@ func runTool(ctx context.Context, directory string, call ToolCall) string {
 	var result string
 	var err error
 
-	if tool := findTool(call.Name); tool != nil {
+	if tool := findTool(call.Name); tool != nil && tool.Command != nil {
+		caller := commandCaller(func(string) bool { return true })
+		prepared, refusal := prepareCommand(call, caller)
+
+		if refusal != "" {
+			return refusal
+		}
+
+		return runBuiltinCommand(ctx, directory, prepared, caller).Text
+	} else if tool != nil {
 		result, err = tool.Run(ctx, directory, json.RawMessage(call.Arguments))
 	} else if _, _, found := mcpServers.findTool(call.Name); found {
 		result, err = mcpServers.Call(ctx, call.Name, json.RawMessage(call.Arguments))
@@ -292,17 +364,13 @@ func runTool(ctx context.Context, directory string, call ToolCall) string {
 		return fmt.Sprintf("Error: there is no tool %q. Use only the tools you are offered.", call.Name)
 	}
 
+	// A tool outside the library may still return one of its problems,
+	// whose steps must name the tools as the model knows them.
 	if err != nil {
-		result = "Error: " + err.Error()
+		result = problemText(err, commandCaller(func(string) bool { return true }))
 	}
 
 	output := cappedBuffer{limit: outputLimit()}
-
-	// A skill is cut to its own size when loaded, so a lower output limit
-	// does not cut it short.
-	if call.Name == "focus__skill" {
-		output.limit = max(output.limit, skillOutputBytes)
-	}
 
 	output.Write([]byte(result))
 
@@ -333,11 +401,8 @@ func resolvePath(directory, path string) (string, error) {
 	return filepath.Join(directory, path), nil
 }
 
-// outputNoteRoom is the part of the output limit kept for the note a tool
-// adds after its output, such as a command's exit code.
-const outputNoteRoom = 200
-
-// cappedBuffer keeps the first and last halves of its limit, the output
+// cappedBuffer caps the tools outside the library, MCP tools among them.
+// It keeps the first and last halves of its limit, the output
 // limit unless set, and counts what it dropped in between, so a runaway
 // command cannot fill memory or the model's context.
 type cappedBuffer struct {
@@ -382,81 +447,34 @@ func (buffer *cappedBuffer) String() string {
 	return fmt.Sprintf("%s\n[... %d bytes omitted ...]\n%s", buffer.head, omittedBytes, buffer.tail)
 }
 
-func runShell(ctx context.Context, directory string, rawArguments json.RawMessage) (string, error) {
-	var arguments struct {
-		Command string `json:"command"`
+// shellName is the shell commands run in: bash when the machine has it,
+// since models write bash, and sh otherwise.
+func shellName() string {
+	if _, err := exec.LookPath("bash"); err == nil {
+		return "bash"
 	}
 
-	if err := decodeArguments(rawArguments, &arguments); err != nil {
-		return "", err
-	}
-
-	if strings.TrimSpace(arguments.Command) == "" {
-		return "", errors.New("command is required.")
-	}
-
-	return runCommand(ctx, directory, arguments.Command, shellTimeout())
+	return "sh"
 }
 
-func runCommand(ctx context.Context, directory, command string, timeout time.Duration) (string, error) {
-	timeoutCtx, cancelTimeout := context.WithTimeout(ctx, timeout)
-	defer cancelTimeout()
+// runShell runs the command in the user's shell. What it started is
+// stopped with it, as nothing would stop it later: a server meant to keep
+// running belongs to the user's own terminal.
+func runShell(ctx context.Context, arguments shellArguments) (tools.Result, error) {
+	program := tools.Program{Name: shellName(), Arguments: []string{"-c", arguments.Command}, Folder: projectDirectory(ctx)}
+	ended, err := program.Run(ctx)
 
-	// Room for the note added below, so the result's own cap does not cut
-	// again and replace this count of what was left out with a small one.
-	output := cappedBuffer{limit: outputLimit() - outputNoteRoom}
-	process := shellProcess(timeoutCtx, directory, command)
-	process.Stdout = &output
-	process.Stderr = &output
-
-	// A background child can keep the output pipe open after the shell
-	// exits; do not wait for it.
-	process.WaitDelay = time.Second
-
-	err := process.Run()
-
-	// What the command left running in the background ends with it, as
-	// nothing would stop it later. A server meant to keep running belongs
-	// to the user's own terminal.
-	if process.Process != nil {
-		syscall.Kill(-process.Process.Pid, syscall.SIGKILL)
+	if err != nil && ctx.Err() == nil {
+		return tools.Result{}, &tools.Problem{What: fmt.Sprintf("the command could not be started (%v)", err), Next: "Check that its program is installed, with which"}
 	}
 
-	result := output.String()
-	var exitError *exec.ExitError
+	result := ended.Result()
 
-	switch {
-	case ctx.Err() != nil:
-		result += "\n[stopped by the user]"
-
-	case timeoutCtx.Err() != nil:
-		result += fmt.Sprintf("\n[killed: no result after %s. Run a narrower or faster command.]", timeout)
-
-	case err == nil, errors.Is(err, exec.ErrWaitDelay):
-		if result == "" {
-			result = "[no output]"
-		}
-
-	case errors.As(err, &exitError):
-		result += fmt.Sprintf("\n[exit code %d]", exitError.ExitCode())
-
-	default:
-		return "", fmt.Errorf("the command could not be started (%v). Check that its program is installed, with which.", err)
+	if len(result.Blocks) == 0 && ended.ExitCode == 0 {
+		result.Text = "The command printed nothing."
 	}
 
-	return strings.TrimPrefix(result, "\n"), nil
-}
-
-// firstShownLine is where focus__read and focus__fetch start showing a file
-// or page: the offset asked for, counted from 1, unless it is past the end.
-func firstShownLine(offset, lineCount int, what string) (int, error) {
-	firstLine := max(offset, 1)
-
-	if firstLine > lineCount {
-		return 0, fmt.Errorf("offset %d is past the end of the %s, which has %d lines. Use a smaller offset.", firstLine, what, lineCount)
-	}
-
-	return firstLine, nil
+	return result, err
 }
 
 // schemaToolName is the name a tool's schema gives it, or empty.
@@ -470,37 +488,4 @@ func schemaToolName(schema json.RawMessage) string {
 	json.Unmarshal(schema, &tool)
 
 	return tool.Function.Name
-}
-
-// writeLines writes lines from firstLine on, counted from one, as
-// formatLine shows them: at most lineLimit, and whole lines only, leaving
-// room for the closing note, so the shared output cap never cuts the middle
-// out of a file or page. At least one line is written. When lines are left,
-// a note says how to read on with toolName.
-func writeLines(output *strings.Builder, lines []string, firstLine, lineLimit int, toolName string, formatLine func(number int, line string) string) {
-	byteBudget := outputLimit() - outputNoteRoom
-	lastLine := firstLine - 1
-
-	for lastLine < len(lines) && lastLine-firstLine+1 < lineLimit {
-		shownLine := formatLine(lastLine+1, lines[lastLine])
-
-		if lastLine >= firstLine && output.Len()+len(shownLine) > byteBudget {
-			break
-		}
-
-		output.WriteString(shownLine)
-		lastLine++
-	}
-
-	if lastLine < len(lines) {
-		fmt.Fprintf(output, "[showing lines %d-%d of %d. To continue, %s with offset %d.", firstLine, lastLine, len(lines), toolName, lastLine+1)
-
-		// Paging through a long file fills the context; a search finds
-		// the part the model needs.
-		if toolName == "focus__read" {
-			output.WriteString(" Or find the part you need with focus__search, and read around it with offset and limit.")
-		}
-
-		output.WriteString("]")
-	}
 }

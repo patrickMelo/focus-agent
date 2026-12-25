@@ -10,13 +10,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
+
+	tools "github.com/patrickMelo/focus-tools/package"
 )
 
 // The test program doubles as an MCP server: started with this variable
@@ -219,7 +219,7 @@ func TestStdioServer(test *testing.T) {
 	}
 
 	// A server running beside them does not stand in the way of commands.
-	if output, err := runCommand(context.Background(), projectDirectory, "echo still works", 10*time.Second); output != "still works\n" || err != nil {
+	if output, err := shellOutput(context.Background(), projectDirectory, "echo still works", 10*time.Second); output != "still works" || err != nil {
 		test.Errorf("shell command beside the server: %q, %v", output, err)
 	}
 
@@ -449,6 +449,8 @@ func TestValidateMCPServer(test *testing.T) {
 		"bad name":         {"has space", MCPServerConfig{Command: "npx"}, false},
 		"separator":        {"git__hub", MCPServerConfig{Command: "npx"}, false},
 		"one underscore":   {"git_hub", MCPServerConfig{Command: "npx"}, true},
+		"ends with _":      {"gh_", MCPServerConfig{Command: "npx"}, false},
+		"focus_":           {"focus_", MCPServerConfig{Command: "npx"}, false},
 		"not http address": {"files", MCPServerConfig{URL: "file:///tmp/x"}, false},
 		"built-in name":    {"focus", MCPServerConfig{Command: "npx"}, false},
 		"built-in, cased":  {"Focus", MCPServerConfig{Command: "npx"}, false},
@@ -612,9 +614,8 @@ func TestHTTPAnswerLimits(test *testing.T) {
 func startTestProgram(test *testing.T, script string) *stdioTransport {
 	test.Helper()
 
-	process := exec.Command("sh", "-c", script)
-	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	transport, err := startStdioTransport(process, nil, nil)
+	program := tools.Program{Name: "sh", Arguments: []string{"-c", script}, Folder: test.TempDir()}
+	transport, err := startStdioTransport(context.Background(), program, nil, nil)
 
 	if err != nil {
 		test.Fatal(err)
@@ -715,4 +716,57 @@ func TestDisconnect(test *testing.T) {
 	// Connecting again starts the server again.
 	manager.Connect()
 	waitForState(test, manager, "remote", mcpStateConnected)
+}
+
+// A server that ends by itself, as one asked to stop does, takes what it
+// started with it.
+func TestStdioEndsWhatTheServerLeft(test *testing.T) {
+	directory := test.TempDir()
+	program := tools.Program{Name: "sh", Arguments: []string{"-c", "sleep 300 </dev/null >/dev/null 2>&1 & echo $! > child.pid"}, Folder: directory}
+	transport, err := startStdioTransport(context.Background(), program, nil, nil)
+
+	if err != nil {
+		test.Fatal(err)
+	}
+
+	childID := childPid(test, directory)
+
+	select {
+	case <-transport.ended:
+	case <-time.After(5 * time.Second):
+		test.Fatal("the server did not end")
+	}
+
+	expectEnded(test, childID)
+}
+
+// Ending the server's context stops it.
+func TestStdioStopsWithItsContext(test *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	program := tools.Program{Name: "sh", Arguments: []string{"-c", "echo starting >&2; sleep 300"}, Folder: test.TempDir()}
+	transport, err := startStdioTransport(ctx, program, nil, nil)
+
+	if err != nil {
+		test.Fatal(err)
+	}
+
+	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(transport.process.Recent(), "starting"); {
+		if time.Now().After(deadline) {
+			test.Fatal("the server wrote nothing")
+		}
+
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	cancel()
+
+	select {
+	case <-transport.ended:
+	case <-time.After(5 * time.Second):
+		test.Fatal("the server still runs after its context ended")
+	}
+
+	if !strings.Contains(transport.endProblem, "starting") {
+		test.Errorf("the reason leaves out what the server wrote: %q", transport.endProblem)
+	}
 }

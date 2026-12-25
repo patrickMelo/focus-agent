@@ -288,15 +288,13 @@ func FuzzResolveWritablePath(fuzz *testing.F) {
 			return
 		}
 
-		tool, field := "focus__write", "path"
+		tool := "focus__write"
 
 		if isEntry {
 			tool = "focus__delete"
 		}
 
-		arguments, _ := json.Marshal(map[string]string{field: path})
-
-		if isAllowedByRules(broadRules, project.directory, ToolCall{Name: tool, Arguments: string(arguments)}) {
+		if isAllowedByRules(broadRules, project.directory, pathCall(tool, path)) {
 			test.Fatalf("%s %q changes AGENTS.md without asking", tool, path)
 		}
 	})
@@ -305,6 +303,29 @@ func FuzzResolveWritablePath(fuzz *testing.F) {
 // What the looking tools accept is where the system really opens it,
 // through no link, and never in .focus but for its skills. In a folder not
 // yet trusted, what pathRefusal lets through is in the project.
+// openedLookingPath is where the system opens a path the looking tools
+// accept, after checking that no link leads there and that it is not in
+// .focus.
+func (project pathFuzzProject) openedLookingPath(test *testing.T, path string) (string, bool) {
+	resolved, err := resolveLookingPath(project.directory, path)
+
+	if err != nil {
+		return "", false
+	}
+
+	opened := kernelPath(resolved, false)
+
+	if opened != resolved {
+		test.Fatalf("%q was accepted as %q, which the system opens at %q through a link", path, resolved, opened)
+	}
+
+	if isClosedToTools(project.real, opened) {
+		test.Fatalf("%q was accepted as %q, in .focus", path, resolved)
+	}
+
+	return opened, true
+}
+
 func FuzzResolveLookingPath(fuzz *testing.F) {
 	for _, seed := range []string{
 		"src/a.go", "../outside/secret.txt", "out/secret.txt", "out/../x", "src/focus/config.json", "src/focus/skills",
@@ -322,30 +343,33 @@ func FuzzResolveLookingPath(fuzz *testing.F) {
 			path = project.directory + path[1:]
 		}
 
-		resolved, err := resolveLookingPath(project.directory, path)
-
-		if err != nil {
-			return
-		}
-
-		opened := kernelPath(resolved, false)
-
-		if opened != resolved {
-			test.Fatalf("%q was accepted as %q, which the system opens at %q through a link", path, resolved, opened)
-		}
-
-		if isClosedToTools(project.real, opened) {
-			test.Fatalf("%q was accepted as %q, in .focus", path, resolved)
-		}
+		// The resolver must be safe for any path, and opens what it accepts
+		// where it says.
+		opened, isAccepted := project.openedLookingPath(test, path)
 
 		// A path the JSON cannot carry unchanged is not what the model sent.
-		if !utf8.ValidString(path) {
+		if !isAccepted || !utf8.ValidString(path) {
 			return
 		}
 
 		arguments, _ := json.Marshal(map[string]string{"path": path})
+		call := ToolCall{Name: "focus__read", Arguments: string(arguments)}
+		prepared, isPrepared := commandCall(call)
 
-		if pathRefusal(project.directory, false, ToolCall{Name: "focus__read", Arguments: string(arguments)}) == "" && !isInside(opened, project.real) {
+		if !isPrepared {
+			return
+		}
+
+		// The library cleans a path as the model wrote it, such as of the
+		// spaces around it. The cleaned path is what the read opens, and
+		// what the folder's trust is checked on.
+		if cleaned := pathSubjects(prepared); len(cleaned) == 1 && cleaned[0] != path {
+			if opened, isAccepted = project.openedLookingPath(test, cleaned[0]); !isAccepted {
+				return
+			}
+		}
+
+		if pathRefusal(project.directory, false, call) == "" && !isInside(opened, project.real) {
 			test.Fatalf("%q was read at %q, outside an untrusted project", path, opened)
 		}
 	})
@@ -615,39 +639,6 @@ func FuzzAddresses(fuzz *testing.F) {
 				test.Fatalf("model server %q was allowed", address)
 			}
 		}
-	})
-}
-
-// Finding the text to edit never panics, stays inside the file, and an
-// exact match replaces exactly that text.
-func FuzzFindEdit(fuzz *testing.F) {
-	for _, seed := range [][3]string{
-		{"a\n\tb  \nc\n", "    b\n", "    x\n"}, {"a\nb\n", "1\ta\n2\tb", "1\tz"}, {"x\r\ny\r\n", "x\ny", "z"},
-		{"a\na\n", "a", "b"}, {"", "a", "b"}, {"a", "", "b"}, {"\n\n", "\n", ""}, {"a\nb", "  b  ", ""},
-	} {
-		fuzz.Add(seed[0], seed[1], seed[2])
-	}
-
-	fuzz.Fuzz(func(test *testing.T, content, oldString, newString string) {
-		if oldString == "" {
-			return
-		}
-
-		match, err := findEdit(content, oldString, newString, "file")
-
-		if err != nil {
-			return
-		}
-
-		if match.start < 0 || match.start > match.end || match.end > len(content) {
-			test.Fatalf("match %d..%d in %d bytes", match.start, match.end, len(content))
-		}
-
-		if match.note == "" && (content[match.start:match.end] != oldString || match.replacement != newString) {
-			test.Fatalf("an exact match replaced %q with %q", content[match.start:match.end], match.replacement)
-		}
-
-		changedLines(content[:match.start]+match.replacement+content[match.end:], match)
 	})
 }
 

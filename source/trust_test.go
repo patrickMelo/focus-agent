@@ -98,7 +98,7 @@ func TestUntrustedAgent(test *testing.T) {
 
 	agent.SetTrusted(true)
 
-	if !strings.Contains(agent.systemPrompt, "banana") || len(agent.offeredTools()) != len(tools) || !agent.isToolAllowed("focus__shell") {
+	if !strings.Contains(agent.systemPrompt, "banana") || len(agent.offeredTools()) != len(builtinTools) || !agent.isToolAllowed("focus__shell") {
 		test.Errorf("trusting did not turn everything on: %q, %d tools", agent.systemPrompt, len(agent.offeredTools()))
 	}
 }

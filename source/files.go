@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -17,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	tools "github.com/patrickMelo/focus-tools/package"
 )
 
 // The file tools do what the model would otherwise ask the shell for, so
@@ -24,8 +25,8 @@ import (
 // says exactly what changes.
 
 const (
-	maxListDepth      = 3
-	maxSearchMatches  = 100
+	maxListBytes      = 256 << 10 // a list held whole, of which the model reads a page at a time
+	maxSearchMatches  = 2000      // kept whole, of which the model reads a page at a time
 	maxSearchFileSize = 1 << 20
 	maxMatchLineBytes = 200
 	deletedDirectory  = "deleted" // in .focus/archive
@@ -45,31 +46,57 @@ var fileReadTool = Tool{
 	Summary:  "Reads a file.",
 	Approval: "Asks first outside the project.",
 	Name:     "focus__read",
-	Run:      runRead,
-	Schema: json.RawMessage(`{"type":"function","function":{
-		"name":"focus__read",
-		"description":"Read a text file as numbered lines, or look at a PNG, JPEG or GIF image.",
-		"parameters":{"type":"object","properties":{
-			"path":{"type":"string","description":"For example: source/main.go"},
-			"offset":{"type":"integer","description":"First line, from 1"},
-			"limit":{"type":"integer","description":"Most lines to return"}
-		},"required":["path"]}}}`),
+	Command:  &readCommand,
 }
+
+type readArguments struct {
+	Path string `json:"path" kind:"path" subject:"true" help:"For example: source/main.go"`
+	tools.Paging
+}
+
+// An image is read by the agent before the call gets here, as it needs to
+// know whether the model can see: see readImageFile.
+var readCommand = tools.New(tools.Definition[readArguments]{
+	Name:        "read",
+	Description: "Read a text file as numbered lines, or look at a PNG, JPEG or GIF image.",
+	Effect:      tools.Reads,
+	Local:       true,
+	Run:         runRead,
+})
 
 var fileEditTool = Tool{
 	Summary:       "Replaces text in a file.",
 	Approval:      "Asks first.",
 	Name:          "focus__edit",
 	NeedsApproval: true,
-	Run:           runEdit,
-	Schema: json.RawMessage(`{"type":"function","function":{
-		"name":"focus__edit",
-		"description":"Replace text in a file you have read. old_string must appear exactly once: include enough lines to make it unique, without line numbers.",
-		"parameters":{"type":"object","properties":{
-			"path":{"type":"string"},
-			"old_string":{"type":"string","description":"Exact text from the file"},
-			"new_string":{"type":"string"}
-		},"required":["path","old_string","new_string"]}}}`),
+	Command:       &editCommand,
+}
+
+type editArguments struct {
+	Path      string `json:"path" kind:"path" subject:"true" help:"For example: source/main.go"`
+	OldString string `json:"old_string" min:"1" help:"Exact text from the file"`
+	NewString string `json:"new_string" help:"The text to put in its place"`
+}
+
+var editCommand = tools.New(tools.Definition[editArguments]{
+	Name:        "edit",
+	Description: "Replace text in a file you have read. old_string must appear exactly once: include enough lines to make it unique, without line numbers.",
+	Effect:      tools.Changes,
+	Local:       true,
+	Describe:    describeEdit,
+	Check: func(ctx context.Context, arguments editArguments) error {
+		return checkChange(ctx, arguments.Path, arguments.NewString, editStandIn)
+	},
+	Run: runEdit,
+})
+
+// The person approving an edit sees it as a change, coloured as the file.
+func describeEdit(arguments editArguments) tools.Description {
+	return tools.Description{
+		Summary: arguments.Path,
+		Measure: fmt.Sprintf("+%d −%d", countLines(arguments.NewString), countLines(arguments.OldString)),
+		Preview: []tools.Block{{Kind: tools.DiffBlock, Before: arguments.OldString, After: arguments.NewString, Path: arguments.Path}},
+	}
 }
 
 var fileWriteTool = Tool{
@@ -77,43 +104,92 @@ var fileWriteTool = Tool{
 	Approval:      "Asks first.",
 	Name:          "focus__write",
 	NeedsApproval: true,
-	Run:           runWrite,
-	Schema: json.RawMessage(`{"type":"function","function":{
-		"name":"focus__write",
-		"description":"Create a file, with any missing directories, or replace all of one. To change part of a file, use focus__edit.",
-		"parameters":{"type":"object","properties":{
-			"path":{"type":"string"},
-			"content":{"type":"string","description":"The whole content"}
-		},"required":["path","content"]}}}`),
+	Command:       &writeCommand,
+}
+
+type writeArguments struct {
+	Path    string `json:"path" kind:"path" subject:"true" help:"For example: source/main.go"`
+	Content string `json:"content" help:"The whole content"`
+}
+
+var writeCommand = tools.New(tools.Definition[writeArguments]{
+	Name:        "write",
+	Description: "Create a file, with any missing directories, or replace all of one. To change part of a file, use focus__edit.",
+	Effect:      tools.Changes,
+	Local:       true,
+	Describe:    describeWrite,
+	Check: func(ctx context.Context, arguments writeArguments) error {
+		return checkChange(ctx, arguments.Path, arguments.Content, writeStandIn)
+	},
+	Run: runWrite,
+})
+
+func describeWrite(arguments writeArguments) tools.Description {
+	return tools.Description{
+		Summary: arguments.Path,
+		Measure: linesText(countLines(arguments.Content)),
+		Preview: []tools.Block{{Kind: tools.CodeBlock, Text: arguments.Content, Path: arguments.Path}},
+	}
 }
 
 var fileListTool = Tool{
 	Summary:  "Lists a directory, with file sizes.",
 	Approval: "Asks first outside the project.",
 	Name:     "focus__list",
-	Schema: json.RawMessage(`{"type":"function","function":{
-		"name":"focus__list",
-		"description":"List a directory: folders end with /, files show their size. Use it instead of ls or find.",
-		"parameters":{"type":"object","properties":{
-			"path":{"type":"string","description":"Default: the project root"},
-			"depth":{"type":"integer","description":"Levels, 1 to 3. Default: 1"}
-		}}}}`),
-	Run: runList,
+	Command:  &listCommand,
 }
+
+type listArguments struct {
+	Path  string `json:"path" default:"." kind:"path" subject:"true" help:"A directory; . is the project root"`
+	Depth int    `json:"depth" default:"1" min:"1" max:"3" clamp:"true" help:"Levels"`
+	tools.Paging
+}
+
+var listCommand = tools.New(tools.Definition[listArguments]{
+	Name:        "list",
+	Description: "List a directory: folders end with /, files show their size. Use it instead of ls or find.",
+	Effect:      tools.Reads,
+	Local:       true,
+	Run:         runList,
+})
 
 var fileSearchTool = Tool{
 	Summary:  "Searches files for a regular expression.",
 	Approval: "Asks first outside the project.",
 	Name:     "focus__search",
-	Schema: json.RawMessage(`{"type":"function","function":{
-		"name":"focus__search",
-		"description":"Search files for a regular expression, as path:line: text. Use it instead of rg or grep. Start the pattern with (?i) to ignore case.",
-		"parameters":{"type":"object","properties":{
-			"pattern":{"type":"string","description":"For example: func \\w+Config"},
-			"path":{"type":"string","description":"A directory or file. Default: the project root"},
-			"glob":{"type":"string","description":"File names, for example: *.go"}
-		},"required":["pattern"]}}}`),
-	Run: runSearchFiles,
+	Command:  &searchCommand,
+}
+
+type searchArguments struct {
+	Pattern string `json:"pattern" min:"1" help:"For example: func \\w+Config"`
+	Path    string `json:"path" default:"." kind:"path" subject:"true" help:"A directory or file; . is the project root"`
+	Glob    string `json:"glob,omitempty" help:"File names, for example: *.go"`
+	tools.Paging
+}
+
+var searchCommand = tools.New(tools.Definition[searchArguments]{
+	Name:        "search",
+	Description: "Search files for a regular expression, as path:line: text. Use it instead of rg or grep. Start the pattern with (?i) to ignore case.",
+	Effect:      tools.Reads,
+	Local:       true,
+	Describe:    describeSearch,
+	Run:         runSearchFiles,
+})
+
+// What is searched for says more than where: the path is most often the
+// whole project.
+func describeSearch(arguments searchArguments) tools.Description {
+	summary := arguments.Pattern
+
+	if arguments.Path != "" && arguments.Path != "." {
+		summary += " in " + arguments.Path
+	}
+
+	if arguments.Glob != "" {
+		summary += " (" + arguments.Glob + ")"
+	}
+
+	return tools.Description{Summary: summary}
 }
 
 var fileMoveTool = Tool{
@@ -121,58 +197,65 @@ var fileMoveTool = Tool{
 	Approval:      "Asks first.",
 	Name:          "focus__move",
 	NeedsApproval: true,
-	Schema: json.RawMessage(`{"type":"function","function":{
-		"name":"focus__move",
-		"description":"Move or rename a file or directory, creating missing directories. It never replaces one.",
-		"parameters":{"type":"object","properties":{
-			"from":{"type":"string","description":"For example: notes.md"},
-			"to":{"type":"string","description":"For example: docs/notes.md"}
-		},"required":["from","to"]}}}`),
-	Run: runMove,
+	Command:       &moveCommand,
 }
+
+type moveArguments struct {
+	From string `json:"from" kind:"path" subject:"true" help:"For example: notes.md"`
+	To   string `json:"to" kind:"path" subject:"true" help:"For example: docs/notes.md"`
+}
+
+var moveCommand = tools.New(tools.Definition[moveArguments]{
+	Name:        "move",
+	Description: "Move or rename a file or directory, creating missing directories. It never replaces one.",
+	Effect:      tools.Changes,
+	Local:       true,
+	Describe: func(arguments moveArguments) tools.Description {
+		return tools.Description{Summary: arguments.From + " → " + arguments.To}
+	},
+	Run: runMove,
+})
 
 var fileDeleteTool = Tool{
 	Summary:       "Deletes a file or directory, keeping a copy in .focus/archive/deleted.",
 	Approval:      "Asks first.",
 	Name:          "focus__delete",
 	NeedsApproval: true,
-	Schema: json.RawMessage(`{"type":"function","function":{
-		"name":"focus__delete",
-		"description":"Delete a file or directory. A copy is kept in .focus/archive/deleted.",
-		"parameters":{"type":"object","properties":{
-			"path":{"type":"string","description":"For example: old_notes.md"}
-		},"required":["path"]}}}`),
-	Run: runDelete,
+	Command:       &deleteCommand,
 }
 
-func runList(ctx context.Context, directory string, rawArguments json.RawMessage) (string, error) {
-	var arguments struct {
-		Path  string `json:"path"`
-		Depth int    `json:"depth"`
-	}
+type deleteArguments struct {
+	Path string `json:"path" kind:"path" subject:"true" help:"For example: old_notes.md"`
+}
 
-	if err := decodeArguments(rawArguments, &arguments); err != nil {
-		return "", err
-	}
+// A deletion keeps a copy, so it changes and does not destroy: it can be
+// undone from the archive.
+var deleteCommand = tools.New(tools.Definition[deleteArguments]{
+	Name:        "delete",
+	Description: "Delete a file or directory. A copy is kept in .focus/archive/deleted.",
+	Effect:      tools.Changes,
+	Local:       true,
+	Run:         runDelete,
+})
 
-	if arguments.Path == "" {
-		arguments.Path = "."
-	}
-
-	depth := min(max(arguments.Depth, 1), maxListDepth)
+// runList returns the whole list, up to maxListBytes; the runner shows the
+// model the part that fits and how to read on.
+func runList(ctx context.Context, arguments listArguments) (tools.Result, error) {
+	directory := projectDirectory(ctx)
 	root, err := resolveLookingPath(directory, arguments.Path)
 
 	if err != nil {
-		return "", err
+		return tools.Result{}, problemOf(err)
 	}
 
 	if info, err := os.Stat(root); err != nil {
-		return "", statError(directory, arguments.Path, err, "List its parent directory to see what is there.")
+		return tools.Result{}, statError(directory, arguments.Path, err, "List its parent directory to see what is there.")
 	} else if !info.IsDir() {
-		return "", fmt.Errorf("%s is a file, not a directory. Read it with focus__read.", arguments.Path)
+		return tools.Result{}, &tools.Problem{What: arguments.Path + " is a file, not a directory", Steps: []tools.Step{{To: "read it", Command: "read", Arguments: []tools.Argument{{Name: "path", Value: arguments.Path}}}}}
 	}
 
 	var output strings.Builder
+	var omissions []tools.Omission
 	isCut := false
 
 	var listLevel func(folder string, level int) error
@@ -188,11 +271,13 @@ func runList(ctx context.Context, directory string, rawArguments json.RawMessage
 		// not allowed to lose the whole list.
 		if err != nil && level > 0 {
 			output.WriteString(strings.Repeat("  ", level) + "(cannot be read)\n")
+			omissions = append(omissions, tools.Omission{What: "the folder " + displayPath(directory, folder) + ", which cannot be read"})
+
 			return nil
 		}
 
 		if err != nil {
-			return fmt.Errorf("%s cannot be read (%v). List another directory.", displayPath(directory, folder), err)
+			return &tools.Problem{What: fmt.Sprintf("%s cannot be read (%v)", displayPath(directory, folder), err), Next: "List another directory"}
 		}
 
 		// Folders first, where the model looks for structure. ReadDir has
@@ -202,7 +287,7 @@ func runList(ctx context.Context, directory string, rawArguments json.RawMessage
 		})
 
 		for _, entry := range entries {
-			if output.Len() > outputLimit() {
+			if output.Len() > maxListBytes {
 				isCut = true
 				return nil
 			}
@@ -217,7 +302,7 @@ func runList(ctx context.Context, directory string, rawArguments json.RawMessage
 			if entry.IsDir() {
 				output.WriteString(indent + entry.Name() + "/\n")
 
-				if level+1 < depth && !slices.Contains(skippedFolderNames, entry.Name()) {
+				if level+1 < arguments.Depth && !slices.Contains(skippedFolderNames, entry.Name()) {
 					if err := listLevel(filepath.Join(folder, entry.Name()), level+1); err != nil {
 						return err
 					}
@@ -242,18 +327,20 @@ func runList(ctx context.Context, directory string, rawArguments json.RawMessage
 	}
 
 	if err := listLevel(root, 0); err != nil {
-		return "", err
+		return tools.Result{}, err
 	}
 
 	if output.Len() == 0 {
-		return "(empty directory)", nil
+		return tools.Result{Text: "(empty directory)", Short: "Empty directory"}, nil
 	}
 
 	if isCut {
-		output.WriteString("[the list was cut off; list a subdirectory, or with a smaller depth]\n")
+		omissions = append(omissions, tools.Omission{What: "the rest of the list, past its first " + formatSize(maxListBytes), With: &tools.Argument{Name: "depth", Value: 1}})
 	}
 
-	return output.String(), nil
+	listing := tools.Block{Kind: tools.TextBlock, Text: output.String()}
+
+	return tools.Result{Blocks: []tools.Block{listing}, NotCovered: omissions}, nil
 }
 
 func formatSize(size int64) string {
@@ -267,59 +354,47 @@ func formatSize(size int64) string {
 	}
 }
 
-func runSearchFiles(ctx context.Context, directory string, rawArguments json.RawMessage) (string, error) {
-	var arguments struct {
-		Pattern string `json:"pattern"`
-		Path    string `json:"path"`
-		Glob    string `json:"glob"`
-	}
-
-	if err := decodeArguments(rawArguments, &arguments); err != nil {
-		return "", err
-	}
-
-	if arguments.Pattern == "" {
-		return "", errors.New("pattern is required, for example: func main")
-	}
-
-	if arguments.Path == "" {
-		arguments.Path = "."
-	}
-
+// runSearchFiles returns every match, up to maxSearchMatches; the runner
+// shows the model the part that fits. What it did not search is said, so
+// that no match is not taken for none there.
+func runSearchFiles(ctx context.Context, arguments searchArguments) (tools.Result, error) {
+	directory := projectDirectory(ctx)
 	pattern, err := regexp.Compile(arguments.Pattern)
 
 	if err != nil {
-		return "", fmt.Errorf("the pattern is not a valid regular expression (%v). Escape characters such as ( [ * with a backslash to match them as text.", err)
+		return tools.Result{}, &tools.Problem{What: fmt.Sprintf("the pattern is not a valid regular expression (%v)", err), Next: "Escape characters such as ( [ * with a backslash to match them as text"}
 	}
 
 	if arguments.Glob != "" {
 		if _, err := filepath.Match(arguments.Glob, ""); err != nil {
-			return "", fmt.Errorf("the glob %q is not valid; use one such as *.go", arguments.Glob)
+			return tools.Result{}, &tools.Problem{What: fmt.Sprintf("the glob %q is not valid", arguments.Glob), Next: "Use one such as *.go"}
 		}
 
 		// The glob is matched against file names, so one with a folder in
 		// it would match nothing and the answer would read as no matches.
 		if strings.Contains(arguments.Glob, "/") {
-			return "", fmt.Errorf("the glob %q has a folder in it, but the glob matches file names only, such as *.go. Put the folder in path.", arguments.Glob)
+			return tools.Result{}, &tools.Problem{What: fmt.Sprintf("the glob %q has a folder in it, but the glob matches file names only, such as *.go", arguments.Glob), Next: "Put the folder in path"}
 		}
 	}
 
 	root, err := resolveLookingPath(directory, arguments.Path)
 
 	if err != nil {
-		return "", err
+		return tools.Result{}, problemOf(err)
 	}
 
 	if _, err := os.Stat(root); err != nil {
-		return "", statError(directory, arguments.Path, err, "Use focus__list to see what is there.")
+		return tools.Result{}, statError(directory, arguments.Path, err, "List its parent directory to see what is there.")
 	}
 
 	var output strings.Builder
 	matchCount := 0
+	largeFiles, binaryFiles, unreadable := 0, 0, 0
 	errTooMany := errors.New("too many matches")
 
 	walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
+			unreadable++
 			return nil
 		}
 
@@ -345,15 +420,25 @@ func runSearchFiles(ctx context.Context, directory string, rawArguments json.Raw
 			}
 		}
 
-		if info, err := entry.Info(); err != nil || info.Size() > maxSearchFileSize {
+		if info, err := entry.Info(); err != nil {
+			unreadable++
+			return nil
+		} else if info.Size() > maxSearchFileSize {
+			largeFiles++
 			return nil
 		}
 
 		data, err := os.ReadFile(path)
 
+		if err != nil {
+			unreadable++
+			return nil
+		}
+
 		// A NUL byte near the start means a binary file, whose "lines"
 		// would only fill the result.
-		if err != nil || bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0 {
+		if bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0 {
+			binaryFiles++
 			return nil
 		}
 
@@ -370,7 +455,7 @@ func runSearchFiles(ctx context.Context, directory string, rawArguments json.Raw
 				continue
 			}
 
-			if matchCount == maxSearchMatches || output.Len() > outputLimit() {
+			if matchCount == maxSearchMatches {
 				return errTooMany
 			}
 
@@ -386,17 +471,33 @@ func runSearchFiles(ctx context.Context, directory string, rawArguments json.Raw
 		return nil
 	})
 
+	var omissions []tools.Omission
+
 	if errors.Is(walkErr, errTooMany) {
-		fmt.Fprintf(&output, "[stopped after %d matches; narrow the pattern, the path or the glob]\n", matchCount)
+		omissions = append(omissions, tools.Omission{What: fmt.Sprintf("the matches after the first %d; narrow the pattern, the path or the glob", maxSearchMatches)})
 	} else if walkErr != nil {
-		return "", walkErr
+		return tools.Result{}, walkErr
+	}
+
+	if largeFiles > 0 {
+		omissions = append(omissions, tools.Omission{What: fmt.Sprintf("%s over %s", countOf(largeFiles, "file"), formatSize(maxSearchFileSize))})
+	}
+
+	if binaryFiles > 0 {
+		omissions = append(omissions, tools.Omission{What: countOf(binaryFiles, "binary file")})
+	}
+
+	if unreadable > 0 {
+		omissions = append(omissions, tools.Omission{What: countOf(unreadable, "file or folder") + " that could not be read"})
 	}
 
 	if matchCount == 0 {
-		return "No matches.", nil
+		return tools.Result{Text: "No matches.", Short: "No matches", NotCovered: omissions}, nil
 	}
 
-	return output.String(), nil
+	matches := tools.Block{Kind: tools.TextBlock, Text: output.String()}
+
+	return tools.Result{Blocks: []tools.Block{matches}, NotCovered: omissions, Short: countOf(matchCount, "match")}, nil
 }
 
 // displayPath writes a path in the project relative to it, as the model
@@ -411,87 +512,78 @@ func displayPath(directory, path string) string {
 	return relative
 }
 
-func runMove(ctx context.Context, directory string, rawArguments json.RawMessage) (string, error) {
-	var arguments struct {
-		From string `json:"from"`
-		To   string `json:"to"`
-	}
-
-	if err := decodeArguments(rawArguments, &arguments); err != nil {
-		return "", err
-	}
-
+func runMove(ctx context.Context, arguments moveArguments) (tools.Result, error) {
+	directory := projectDirectory(ctx)
 	from, err := resolveEntryPath(directory, arguments.From)
 
 	if err != nil {
-		return "", err
+		return tools.Result{}, problemOf(err)
 	}
 
 	to, err := resolveEntryPath(directory, arguments.To)
 
 	if err != nil {
-		return "", err
+		return tools.Result{}, problemOf(err)
 	}
 
 	if _, err := os.Lstat(from); err != nil {
-		return "", statError(directory, arguments.From, err, "Use focus__list to see what is there.")
+		return tools.Result{}, statError(directory, arguments.From, err, "List its directory to see what is there.")
 	}
 
 	// Rename would refuse, but only after MkdirAll had left the new
 	// folders inside behind.
 	if isInside(to, from) {
-		return "", fmt.Errorf("%s cannot be moved into itself. Choose a place outside it.", arguments.From)
+		return tools.Result{}, &tools.Problem{What: arguments.From + " cannot be moved into itself", Next: "Choose a place outside it"}
 	}
 
 	if _, err := os.Lstat(to); err == nil {
-		return "", fmt.Errorf("%s already exists. Delete it first, or choose another name.", arguments.To)
+		return tools.Result{}, &tools.Problem{What: arguments.To + " already exists", Next: "Delete it first, or choose another name"}
 	}
 
 	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
-		return "", fmt.Errorf("the directory for %s could not be made (%v). Choose another place.", arguments.To, err)
+		return tools.Result{}, &tools.Problem{What: fmt.Sprintf("the directory for %s could not be made (%v)", arguments.To, err), Next: "Choose another place"}
 	}
 
 	if err := os.Rename(from, to); err != nil {
-		return "", fmt.Errorf("%s could not be moved (%v). If the two places are on different disks, use focus__shell instead.", arguments.From, err)
+		return tools.Result{}, &tools.Problem{What: fmt.Sprintf("%s could not be moved (%v)", arguments.From, err), Steps: []tools.Step{{To: "move it across disks", Command: "shell"}}}
 	}
 
-	return fmt.Sprintf("Moved %s to %s.", arguments.From, arguments.To), nil
+	moved := fmt.Sprintf("Moved %s to %s.", arguments.From, arguments.To)
+
+	return tools.Result{Text: moved, Short: moved}, nil
 }
 
 // runDelete moves what it deletes into .focus/archive/deleted, under the
 // time of the deletion and its path in the project, so nothing the model
 // deletes is lost.
-func runDelete(ctx context.Context, directory string, rawArguments json.RawMessage) (string, error) {
-	var arguments struct {
-		Path string `json:"path"`
-	}
-
-	if err := decodeArguments(rawArguments, &arguments); err != nil {
-		return "", err
-	}
-
+func runDelete(ctx context.Context, arguments deleteArguments) (tools.Result, error) {
+	directory := projectDirectory(ctx)
 	path, err := resolveEntryPath(directory, arguments.Path)
 
 	if err != nil {
-		return "", err
+		return tools.Result{}, problemOf(err)
 	}
 
 	if _, err := os.Lstat(path); err != nil {
-		return "", statError(directory, arguments.Path, err, "Use focus__list to see what is there.")
+		return tools.Result{}, statError(directory, arguments.Path, err, "List its directory to see what is there.")
 	}
 
 	// The copy must stay inside the archive, whatever the path resolved to.
 	relative, err := filepath.Rel(directory, path)
 
 	if err != nil || !filepath.IsLocal(relative) {
-		return "", fmt.Errorf("%s is not inside the project, so it cannot be deleted.", arguments.Path)
+		return tools.Result{}, &tools.Problem{What: arguments.Path + " is not inside the project, so it cannot be deleted", Next: "Delete only what is in the project"}
 	}
 
 	stamp := time.Now().Format("2006-01-02T15-04-05.000")
 	archived := filepath.Join(directory, focusDirectoryName, archiveDirectory, deletedDirectory, stamp, relative)
 
+	if err := focusLinkError(filepath.Join(directory, focusDirectoryName, archiveDirectory)); err != nil {
+		return tools.Result{}, &tools.Problem{What: fmt.Sprintf("%s cannot be archived (%v)", arguments.Path, err), Next: "Tell the user"}
+	}
+
 	if err := os.MkdirAll(filepath.Dir(archived), 0o755); err != nil {
-		return "", fmt.Errorf("the archive for %s could not be made (%v). Tell the user.", arguments.Path, err)
+		return tools.Result{}, &tools.Problem{What: fmt.Sprintf("the archive for %s could not be made (%v)", arguments.Path, err), Next: "Tell the user"}
 	}
 
 	// .focus may be committed with the code; what the model deleted, a
@@ -499,14 +591,14 @@ func runDelete(ctx context.Context, directory string, rawArguments json.RawMessa
 	ignoreFile := filepath.Join(directory, focusDirectoryName, archiveDirectory, deletedDirectory, ".gitignore")
 
 	if err := os.WriteFile(ignoreFile, []byte("*\n"), 0o644); err != nil {
-		return "", fmt.Errorf("the archive for %s could not be kept out of git (%v). Tell the user.", arguments.Path, err)
+		return tools.Result{}, &tools.Problem{What: fmt.Sprintf("the archive for %s could not be kept out of git (%v)", arguments.Path, err), Next: "Tell the user"}
 	}
 
 	if err := os.Rename(path, archived); err != nil {
-		return "", fmt.Errorf("%s could not be moved to the archive (%v). It may be on another disk than the project; delete it with focus__shell instead.", arguments.Path, err)
+		return tools.Result{}, &tools.Problem{What: fmt.Sprintf("%s could not be moved to the archive (%v); it may be on another disk than the project", arguments.Path, err), Steps: []tools.Step{{To: "delete it", Command: "shell"}}}
 	}
 
-	return fmt.Sprintf("Deleted %s. A copy is in %s.", arguments.Path, displayPath(directory, archived)), nil
+	return tools.Result{Text: fmt.Sprintf("Deleted %s. A copy is in %s.", arguments.Path, displayPath(directory, archived)), Short: "Deleted " + arguments.Path}, nil
 }
 
 // isGitRunPath reports whether a path in the project is one that git runs
@@ -541,7 +633,7 @@ func isGitRunPath(realProject, realPath string, isEntry bool) bool {
 	gitIndex := slices.Index(parts, ".git")
 
 	if gitIndex < 0 {
-		return false
+		return isBareRepositoryPath(realProject, parts)
 	}
 
 	insideGit := parts[gitIndex+1:]
@@ -553,7 +645,7 @@ func isGitRunPath(realProject, realPath string, isEntry bool) bool {
 
 	// Anything below them too: a write to .git/config/x would make the
 	// config a folder.
-	for _, protected := range []string{"hooks", "config", "config.worktree", "commondir"} {
+	for _, protected := range gitRunNames {
 		if slices.Contains(insideGit, protected) {
 			return true
 		}
@@ -566,6 +658,37 @@ func isGitRunPath(realProject, realPath string, isEntry bool) bool {
 	info, err := os.Lstat(realPath)
 
 	return err != nil || !info.Mode().IsRegular()
+}
+
+// gitRunNames are what git reads settings or runs commands from in the
+// folder it takes for a repository.
+var gitRunNames = []string{"hooks", "config", "config.worktree", "commondir"}
+
+// isBareRepositoryPath reports whether a path, outside any .git, could
+// plant settings in a folder git takes for a bare repository: one holding
+// HEAD, objects and refs, with no .git. Git looks for one upward from where
+// it is run, so a config written beside a HEAD, with an fsmonitor command
+// in it, would run at the user's next git status there. A HEAD is refused
+// wherever it goes, so that no folder becomes one, and so are the settings
+// in a folder that already holds a HEAD.
+func isBareRepositoryPath(realProject string, parts []string) bool {
+	if parts[len(parts)-1] == "HEAD" {
+		return true
+	}
+
+	folder := realProject
+
+	for _, part := range parts {
+		if slices.Contains(gitRunNames, part) {
+			if info, err := os.Lstat(filepath.Join(folder, "HEAD")); err == nil && !info.IsDir() {
+				return true
+			}
+		}
+
+		folder = filepath.Join(folder, part)
+	}
+
+	return false
 }
 
 // isInside reports whether path is the directory or something within it.
@@ -710,21 +833,14 @@ func resolveChangeablePath(projectDirectory, path string, isEntry bool) (string,
 	return resolvedPath, nil
 }
 
-func runRead(ctx context.Context, directory string, rawArguments json.RawMessage) (string, error) {
-	var arguments struct {
-		Path   string `json:"path"`
-		Offset int    `json:"offset"`
-		Limit  int    `json:"limit"`
-	}
-
-	if err := decodeArguments(rawArguments, &arguments); err != nil {
-		return "", err
-	}
-
+// runRead returns the whole file, numbered; the runner shows the model the
+// lines that fit and how to read on.
+func runRead(ctx context.Context, arguments readArguments) (tools.Result, error) {
+	directory := projectDirectory(ctx)
 	path, err := resolveLookingPath(directory, arguments.Path)
 
 	if err != nil {
-		return "", err
+		return tools.Result{}, problemOf(err)
 	}
 
 	// Only a regular file is read: a named pipe would block the read where
@@ -733,162 +849,194 @@ func runRead(ctx context.Context, directory string, rawArguments json.RawMessage
 
 	switch {
 	case err != nil:
-		return "", readError(directory, arguments.Path, err)
+		return tools.Result{}, readError(directory, arguments.Path, err)
 
 	case info.IsDir():
-		return "", readError(directory, arguments.Path, syscall.EISDIR)
+		return tools.Result{}, readError(directory, arguments.Path, syscall.EISDIR)
 
 	case !info.Mode().IsRegular():
-		return "", fmt.Errorf("%s is not a regular file, such as a pipe or a device, and cannot be read. Tell the user if they meant another file.", arguments.Path)
+		return tools.Result{}, &tools.Problem{What: arguments.Path + " is not a regular file, such as a pipe or a device, and cannot be read", Next: "Tell the user if they meant another file"}
 
 	case info.Size() > maxReadFileBytes:
-		return "", fmt.Errorf("%s is %d MB, too large to read whole. Look at parts of it with focus__search, or with head, tail or sed -n through focus__shell.", arguments.Path, info.Size()>>20)
+		return tools.Result{}, &tools.Problem{
+			What:  fmt.Sprintf("%s is %d MB, too large to read whole", arguments.Path, info.Size()>>20),
+			Steps: []tools.Step{{To: "find the part you need", Command: "search", Arguments: []tools.Argument{{Name: "path", Value: arguments.Path}}}, {To: "look at a part of it with head, tail or sed -n", Command: "shell"}},
+		}
 	}
 
 	data, err := os.ReadFile(path)
 
 	if err != nil {
-		return "", readError(directory, arguments.Path, err)
+		return tools.Result{}, readError(directory, arguments.Path, err)
 	}
 
 	if bytes.IndexByte(data, 0) >= 0 {
-		return "", fmt.Errorf("%s is a binary file and cannot be read as text. Look at it with focus__shell, using file or xxd.", arguments.Path)
+		return tools.Result{}, &tools.Problem{What: arguments.Path + " is a binary file and cannot be read as text", Steps: []tools.Step{{To: "look at it with file or xxd", Command: "shell"}}}
 	}
 
+	// What the model was shown of the file, so that a change to it can
+	// tell whether the model knows what it changes.
+	tools.Saw(ctx, path, fileVersion(info))
+
 	if len(data) == 0 {
-		return "[the file is empty]", nil
+		return tools.Result{Text: "The file is empty.", Short: "Empty file"}, nil
 	}
 
 	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
-	firstLine, err := firstShownLine(arguments.Offset, len(lines), "file")
 
-	if err != nil {
-		return "", err
+	for position, line := range lines {
+		if len(line) > maxLineBytes {
+			lines[position] = line[:maxLineBytes] + " [line cut]"
+		}
 	}
 
-	lineLimit := arguments.Limit
+	content := tools.Block{Kind: tools.CodeBlock, Text: strings.Join(lines, "\n"), FirstLine: 1, Path: arguments.Path}
 
-	if lineLimit <= 0 {
-		lineLimit = currentLimits().ReadLines
-	}
-
-	var output strings.Builder
-
-	writeLines(&output, lines, firstLine, lineLimit, "focus__read", numberedLine)
-
-	return output.String(), nil
+	return tools.Result{Blocks: []tools.Block{content}}, nil
 }
 
-// numberedLine is focus__read's line format, which focus__edit's hints
-// repeat so the model sees the same numbers in both.
-func numberedLine(number int, line string) string {
-	if len(line) > maxLineBytes {
-		line = line[:maxLineBytes] + " [line cut]"
-	}
-
-	return fmt.Sprintf("%d\t%s\n", number, line)
+// fileVersion tells one state of a file from another, for tools.Saw.
+func fileVersion(info os.FileInfo) string {
+	return fmt.Sprintf("%d %d", info.ModTime().UnixNano(), info.Size())
 }
 
 func readError(directory, path string, err error) error {
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		return missingPathError(directory, path, "Check the path with focus__list or focus__search.")
+		return missingPathError(directory, path, "Check the path")
 
 	case errors.Is(err, syscall.EISDIR):
-		return fmt.Errorf("%s is a directory. List it with focus__list.", path)
+		return &tools.Problem{What: path + " is a directory", Steps: []tools.Step{{To: "see what is in it", Command: "list", Arguments: []tools.Argument{{Name: "path", Value: path}}}}}
 
 	default:
-		return fmt.Errorf("%s could not be read (%v). Tell the user if it should be readable.", path, err)
+		return &tools.Problem{What: fmt.Sprintf("%s could not be read (%v)", path, err), Next: "Tell the user if it should be readable"}
 	}
 }
 
-func runEdit(ctx context.Context, directory string, rawArguments json.RawMessage) (string, error) {
-	var arguments struct {
-		Path      string `json:"path"`
-		OldString string `json:"old_string"`
-		NewString string `json:"new_string"`
+// What to do instead of a line that stands for code left out, by the tool
+// that would put it in.
+const (
+	editStandIn  = "focus__edit puts new_string in exactly as written, so that code would be lost. Give the whole new text, or a smaller old_string"
+	writeStandIn = "focus__write replaces the whole file, so that code would be lost. Use focus__edit for each change instead"
+)
+
+// checkChange refuses to change a file the model has not read in this
+// conversation, or one that changed since: a small model otherwise edits
+// from memory, or from a version that is gone. A new file needs no reading.
+// It also refuses new text with a line such as "// ... rest of the code
+// unchanged", which a small model writes for code it leaves out: the code
+// would be lost. A line the file already has is the file's own.
+func checkChange(ctx context.Context, path, newText, standInNext string) error {
+	resolved, err := resolveWritablePath(projectDirectory(ctx), path)
+
+	if err != nil {
+		return problemOf(err)
 	}
 
-	if err := decodeArguments(rawArguments, &arguments); err != nil {
-		return "", err
+	info, err := os.Stat(resolved)
+
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
 	}
 
+	readFile := tools.Step{To: "read it", Command: readCommand.Name, Arguments: []tools.Argument{{Name: "path", Value: path}}}
+	version, isSeen, isKnown := tools.Seen(ctx, resolved)
+
+	switch {
+	case isKnown && !isSeen:
+		return &tools.Problem{What: path + " was not read in this conversation, so the change may not fit what it holds now", Steps: []tools.Step{readFile}}
+
+	case isKnown && version != fileVersion(info):
+		return &tools.Problem{What: path + " changed since you read it", Next: "Read it again before changing it", Steps: []tools.Step{readFile}}
+	}
+
+	oldContent, err := os.ReadFile(resolved)
+
+	if err != nil {
+		return nil
+	}
+
+	oldLines := map[string]bool{}
+
+	for _, line := range strings.Split(string(oldContent), "\n") {
+		oldLines[strings.TrimSpace(line)] = true
+	}
+
+	isKnownLine := func(line string) bool { return oldLines[strings.TrimSpace(line)] }
+
+	if number, line, isFound := tools.StandIn(newText, isKnownLine); isFound {
+		return &tools.Problem{What: fmt.Sprintf("line %d of the new text, %q, stands for code it leaves out", number, strings.TrimSpace(line)), Next: standInNext}
+	}
+
+	return nil
+}
+
+// sawWritten notes that the model knows the file as it is now: it wrote it.
+func sawWritten(ctx context.Context, path string) {
+	if info, err := os.Stat(path); err == nil {
+		tools.Saw(ctx, path, fileVersion(info))
+	}
+}
+
+// runEdit replaces the text the model quoted, which the library also finds
+// when it is quoted almost right, and shows the changed lines so that the
+// model need not read the file again to check.
+func runEdit(ctx context.Context, arguments editArguments) (tools.Result, error) {
+	directory := projectDirectory(ctx)
 	path, err := resolveWritablePath(directory, arguments.Path)
 
 	if err != nil {
-		return "", err
-	}
-
-	if arguments.OldString == "" {
-		return "", errors.New("old_string is empty. To create a file or replace all of it, use focus__write.")
-	}
-
-	if arguments.OldString == arguments.NewString {
-		return "", errors.New("old_string and new_string are identical, so nothing would change.")
+		return tools.Result{}, problemOf(err)
 	}
 
 	fileInfo, err := os.Stat(path)
 
 	if err != nil {
-		return "", readError(directory, arguments.Path, err)
+		return tools.Result{}, readError(directory, arguments.Path, err)
 	}
 
 	// A pipe or device would block the read where Stop cannot end it.
 	if !fileInfo.Mode().IsRegular() {
-		return "", fmt.Errorf("%s is not a regular file, such as a folder, a pipe or a device, and cannot be edited. Tell the user if they meant another file.", arguments.Path)
+		return tools.Result{}, &tools.Problem{What: arguments.Path + " is not a regular file, such as a folder, a pipe or a device, and cannot be edited", Next: "Tell the user if they meant another file"}
 	}
 
 	data, err := os.ReadFile(path)
 
 	if err != nil {
-		return "", readError(directory, arguments.Path, err)
+		return tools.Result{}, readError(directory, arguments.Path, err)
 	}
 
-	content := string(data)
-	match, err := findEdit(content, arguments.OldString, arguments.NewString, arguments.Path)
+	replaced, err := tools.Replace(string(data), arguments.OldString, arguments.NewString)
 
 	if err != nil {
-		return "", err
+		return tools.Result{}, err
 	}
 
-	content = content[:match.start] + match.replacement + content[match.end:]
-
-	if err := os.WriteFile(path, []byte(content), fileInfo.Mode().Perm()); err != nil {
-		return "", fmt.Errorf("%s could not be written (%v). Tell the user if it should be writable.", arguments.Path, err)
+	if err := replaceFile(path, []byte(replaced.Text), fileInfo.Mode().Perm()); err != nil {
+		return tools.Result{}, &tools.Problem{What: fmt.Sprintf("%s could not be written (%v)", arguments.Path, err), Next: "Tell the user if it should be writable"}
 	}
 
-	// The changed lines save the model reading the file again to check.
-	var result strings.Builder
-	fmt.Fprintf(&result, "Edited %s", arguments.Path)
+	sawWritten(ctx, path)
 
-	if match.note != "" {
-		fmt.Fprintf(&result, " (%s)", match.note)
+	edited := "Edited " + arguments.Path
+
+	if replaced.Note != "" {
+		edited += " (" + replaced.Note + ")"
 	}
 
-	result.WriteString(". The changed part now reads:\n")
-	result.WriteString(changedLines(content, match))
-
-	return result.String(), nil
+	return tools.Result{Text: edited + ". The changed part now reads:", Blocks: []tools.Block{replaced.Block()}, Short: "Edited " + arguments.Path}, nil
 }
 
-func runWrite(ctx context.Context, directory string, rawArguments json.RawMessage) (string, error) {
-	var arguments struct {
-		Path    string `json:"path"`
-		Content string `json:"content"`
-	}
-
-	if err := decodeArguments(rawArguments, &arguments); err != nil {
-		return "", err
-	}
-
+func runWrite(ctx context.Context, arguments writeArguments) (tools.Result, error) {
+	directory := projectDirectory(ctx)
 	path, err := resolveWritablePath(directory, arguments.Path)
 
 	if err != nil {
-		return "", err
+		return tools.Result{}, problemOf(err)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return "", fmt.Errorf("the directory for %s could not be made (%v). Choose another place, or tell the user.", arguments.Path, err)
+		return tools.Result{}, &tools.Problem{What: fmt.Sprintf("the directory for %s could not be made (%v)", arguments.Path, err), Next: "Choose another place, or tell the user"}
 	}
 
 	// A file written again keeps its permissions.
@@ -900,7 +1048,7 @@ func runWrite(ctx context.Context, directory string, rawArguments json.RawMessag
 
 	// A pipe or device would block the write where Stop cannot end it.
 	if statErr == nil && !fileInfo.Mode().IsRegular() {
-		return "", fmt.Errorf("%s is not a regular file, such as a folder, a pipe or a device, and cannot be written. Tell the user if they meant another file.", arguments.Path)
+		return tools.Result{}, &tools.Problem{What: arguments.Path + " is not a regular file, such as a folder, a pipe or a device, and cannot be written", Next: "Tell the user if they meant another file"}
 	}
 
 	if statErr == nil {
@@ -911,19 +1059,28 @@ func runWrite(ctx context.Context, directory string, rawArguments json.RawMessag
 		}
 	}
 
-	if err := os.WriteFile(path, []byte(arguments.Content), permissions); err != nil {
-		return "", fmt.Errorf("%s could not be written (%v). Tell the user if it should be writable.", arguments.Path, err)
+	writeFile := os.WriteFile
+
+	if statErr == nil {
+		writeFile = replaceFile
 	}
+
+	if err := writeFile(path, []byte(arguments.Content), permissions); err != nil {
+		return tools.Result{}, &tools.Problem{What: fmt.Sprintf("%s could not be written (%v)", arguments.Path, err), Next: "Tell the user if it should be writable"}
+	}
+
+	sawWritten(ctx, path)
 
 	// The model wrote the content itself, so it is not shown back. The line
 	// counts show it a file it cut short by mistake.
 	lineCount := countLines(arguments.Content)
+	written := fmt.Sprintf("Replaced all of %s: it had %s, now %s.", arguments.Path, linesText(oldLineCount), linesText(lineCount))
 
 	if isNew {
-		return fmt.Sprintf("Created %s, %s.", arguments.Path, linesText(lineCount)), nil
+		written = fmt.Sprintf("Created %s, %s.", arguments.Path, linesText(lineCount))
 	}
 
-	return fmt.Sprintf("Replaced all of %s: it had %s, now %s.", arguments.Path, linesText(oldLineCount), linesText(lineCount)), nil
+	return tools.Result{Text: written, Short: written}, nil
 }
 
 func countLines(text string) int {
@@ -1025,15 +1182,15 @@ func statError(directory, path string, err error, advice string) error {
 		return missingPathError(directory, path, advice)
 	}
 
-	return fmt.Errorf("%s could not be reached (%v). Tell the user if it should be.", path, err)
+	return &tools.Problem{What: fmt.Sprintf("%s could not be reached (%v)", path, err), Next: "Tell the user if it should be"}
 }
 
 func missingPathError(directory, path, advice string) error {
 	if similar := similarPaths(directory, path); len(similar) > 0 {
-		return fmt.Errorf("%s does not exist. Did you mean %s?", path, strings.Join(similar, " or "))
+		return &tools.Problem{What: path + " does not exist", Next: "Did you mean " + strings.Join(similar, " or ") + "?"}
 	}
 
-	return fmt.Errorf("%s does not exist. %s", path, advice)
+	return &tools.Problem{What: path + " does not exist", Next: advice}
 }
 
 func similarPaths(directory, path string) []string {
@@ -1072,4 +1229,38 @@ func similarPaths(directory, path string) []string {
 	})
 
 	return found
+}
+
+// replaceFile puts new content in place of a file's through a temporary
+// file renamed over it, so that a write cut short by a full disk or a kill
+// leaves the old content whole rather than an empty or cut file. It also
+// leaves a hard link alone: the path gets a file of its own, and whatever
+// else shared the old one, such as a hook in .git, keeps its content.
+func replaceFile(path string, data []byte, permissions os.FileMode) error {
+	file, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".focus-*")
+
+	if err != nil {
+		return err
+	}
+
+	_, writeErr := file.Write(data)
+	syncErr := file.Sync()
+	closeErr := file.Close()
+
+	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
+		os.Remove(file.Name())
+		return err
+	}
+
+	if err := os.Chmod(file.Name(), permissions); err != nil {
+		os.Remove(file.Name())
+		return err
+	}
+
+	if err := os.Rename(file.Name(), path); err != nil {
+		os.Remove(file.Name())
+		return err
+	}
+
+	return nil
 }

@@ -12,15 +12,15 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
+
+	tools "github.com/patrickMelo/focus-tools/package"
 )
 
 // Focus is a client of MCP (Model Context Protocol) servers: programs that
@@ -111,8 +111,10 @@ func (config MCPServerConfig) connectionKey() string {
 func validateMCPServer(name string, config MCPServerConfig) error {
 	// Two underscores part the server's name from the tool's in the names
 	// the model sees, so a server name with them could pass for another's.
-	if !mcpServerNamePattern.MatchString(name) || strings.Contains(name, mcpToolSeparator) {
-		return fmt.Errorf("%q is not a usable server name: use up to 32 letters, digits, - and _, with no two _ in a row", name)
+	// One at the end could too: gh_ with the tool x and gh with the tool _x
+	// would both be gh___x, and a call approved for one could run the other.
+	if !mcpServerNamePattern.MatchString(name) || strings.Contains(name, mcpToolSeparator) || strings.HasSuffix(name, "_") {
+		return fmt.Errorf("%q is not a usable server name: use up to 32 letters, digits, - and _, with no two _ in a row and no _ at the end", name)
 	}
 
 	// Built-in tools are named focus__…, so a server named focus could
@@ -256,9 +258,8 @@ func (connection *mcpConnection) notify(ctx context.Context, method string, para
 // stdioTransport talks to a server program over its standard input and
 // output, one JSON message per line.
 type stdioTransport struct {
-	process     *exec.Cmd
-	input       *os.File // a pipe of Focus's own, so that a write can be given up
-	errorOutput *tailBuffer
+	process *tools.Process
+	input   *os.File // a pipe of Focus's own, so that a write can be given up
 
 	// Holds a token while a message is being written. A channel rather than
 	// a mutex, so that waiting for a stuck write gives up with the context.
@@ -275,10 +276,10 @@ type stdioTransport struct {
 }
 
 // startStdioTransport starts the program and reads its output until it ends.
-func startStdioTransport(process *exec.Cmd, onNotification func(string), onEnd func(string)) (*stdioTransport, error) {
+// What it writes to its errors is kept to say why it ended. A context that
+// ends stops it, and with it everything it started.
+func startStdioTransport(ctx context.Context, program tools.Program, onNotification func(string), onEnd func(string)) (*stdioTransport, error) {
 	transport := &stdioTransport{
-		process:        process,
-		errorOutput:    &tailBuffer{limit: maxMCPProblemBytes},
 		writeSlot:      make(chan struct{}, 1),
 		pending:        map[string]chan rpcMessage{},
 		ended:          make(chan struct{}),
@@ -286,14 +287,20 @@ func startStdioTransport(process *exec.Cmd, onNotification func(string), onEnd f
 		onEnd:          onEnd,
 	}
 
-	// Unlike the pipe exec makes, this one takes write deadlines.
+	// Unlike io.Pipe, this one takes write deadlines.
 	inputReader, inputWriter, err := os.Pipe()
 
 	if err != nil {
 		return nil, err
 	}
 
-	output, err := process.StdoutPipe()
+	outputReader, outputWriter := io.Pipe()
+
+	program.Input = inputReader
+	program.Output = outputWriter
+	program.MaxOutput = 2 * maxMCPProblemBytes
+
+	process, err := program.Start()
 
 	if err != nil {
 		inputReader.Close()
@@ -302,23 +309,21 @@ func startStdioTransport(process *exec.Cmd, onNotification func(string), onEnd f
 		return nil, err
 	}
 
-	process.Stdin = inputReader
-	process.Stderr = transport.errorOutput
-
-	err = process.Start()
-
-	// The program has its own copy of the reading end.
-	inputReader.Close()
-
-	if err != nil {
-		inputWriter.Close()
-
-		return nil, fmt.Errorf("the command could not be started: %v", err)
-	}
-
+	transport.process = process
 	transport.input = inputWriter
 
-	go transport.readMessages(output)
+	stopWithContext := context.AfterFunc(ctx, func() { process.Stop() })
+
+	// The library writes the output into the pipe and leaves it open, so
+	// the reading below ends only once this closes it.
+	go func() {
+		<-process.Done()
+		stopWithContext()
+		outputWriter.Close()
+		inputReader.Close()
+	}()
+
+	go transport.readMessages(outputReader)
 
 	return transport, nil
 }
@@ -348,13 +353,17 @@ func (transport *stdioTransport) readMessages(output io.Reader) {
 		}
 	}
 
-	waitError := waitProcess(transport.process)
+	// What is left must still be read, or the library could not finish
+	// writing it, and the program would never be done.
+	io.Copy(io.Discard, lineReader)
+
+	ended := transport.process.Ended()
 
 	// A server that ended by itself would otherwise keep Focus's end of
 	// its input open until the collector found it. close does it again,
 	// which is harmless.
 	transport.input.Close()
-	transport.endProblem = describeEnd(waitError, transport.errorOutput.String())
+	transport.endProblem = describeEnd(ended)
 
 	if isMessageTooLarge {
 		transport.endProblem = fmt.Sprintf("the server sent a message larger than %d MiB and was stopped. Ask its tools for less at a time once it runs again", maxMCPMessageBytes>>20)
@@ -430,14 +439,24 @@ func handleServerMessage(message rpcMessage, send func(context.Context, rpcMessa
 	}
 }
 
-func describeEnd(waitError error, errorOutput string) string {
+func describeEnd(ended tools.Ended) string {
 	problem := "the server stopped"
 
-	if waitError != nil {
-		problem = fmt.Sprintf("the server stopped (%v)", waitError)
+	switch {
+	case ended.Signal != "":
+		problem += " (" + ended.Signal + ")"
+	case ended.ExitCode > 0:
+		problem += fmt.Sprintf(" (exit status %d)", ended.ExitCode)
 	}
 
-	if errorOutput = strings.TrimSpace(errorOutput); errorOutput != "" {
+	// The end of the errors says why, more often than their start.
+	errorOutput := strings.TrimSpace(ended.Output)
+
+	if len(errorOutput) > maxMCPProblemBytes {
+		errorOutput = strings.ToValidUTF8(errorOutput[len(errorOutput)-maxMCPProblemBytes:], "")
+	}
+
+	if errorOutput != "" {
 		problem += ":\n" + errorOutput
 	}
 
@@ -504,11 +523,11 @@ func (transport *stdioTransport) send(ctx context.Context, message rpcMessage) e
 		return nil
 	}
 
-	// A program that ended breaks the pipe before its output is seen to
-	// end; waiting a moment for that gives its own reason, not the pipe's.
+	// A program that ended closes the input before its end is told;
+	// waiting a moment for that gives its own reason, not the pipe's.
 	endWait := time.Duration(0)
 
-	if errors.Is(err, syscall.EPIPE) {
+	if errors.Is(err, os.ErrClosed) {
 		endWait = time.Second
 	}
 
@@ -567,11 +586,11 @@ func (transport *stdioTransport) writeLine(ctx context.Context, line []byte) (in
 	return writtenBytes, err
 }
 
-// kill ends the program and everything it started.
+// kill ends the program and everything it started at once: a server that
+// broke the protocol cannot be asked politely. The reading of its output
+// says when it is gone.
 func (transport *stdioTransport) kill() {
-	if transport.process.Process != nil {
-		syscall.Kill(-transport.process.Process.Pid, syscall.SIGKILL)
-	}
+	transport.process.Kill()
 }
 
 // close asks the program to end by closing its input, as the protocol
@@ -585,34 +604,6 @@ func (transport *stdioTransport) close() {
 		transport.kill()
 		<-transport.ended
 	}
-}
-
-// tailBuffer keeps the last bytes written to it. A server's error output
-// goes there, to explain why it stopped.
-type tailBuffer struct {
-	mutex sync.Mutex
-	data  []byte
-	limit int
-}
-
-func (buffer *tailBuffer) Write(data []byte) (int, error) {
-	buffer.mutex.Lock()
-	defer buffer.mutex.Unlock()
-
-	buffer.data = append(buffer.data, data...)
-
-	if excessBytes := len(buffer.data) - buffer.limit; excessBytes > 0 {
-		buffer.data = append(buffer.data[:0], buffer.data[excessBytes:]...)
-	}
-
-	return len(data), nil
-}
-
-func (buffer *tailBuffer) String() string {
-	buffer.mutex.Lock()
-	defer buffer.mutex.Unlock()
-
-	return string(buffer.data)
 }
 
 // ---------------------------------------------------------------- HTTP
@@ -1216,7 +1207,7 @@ func (manager *MCPManager) connect(serverCtx context.Context, server *mcpServer,
 			onNotification: onNotification,
 		}
 	} else {
-		transport, err := startStdioTransport(manager.serverProcess(serverCtx, config), onNotification, func(problem string) {
+		transport, err := startStdioTransport(serverCtx, manager.serverProgram(config), onNotification, func(problem string) {
 			manager.serverEnded(server, problem)
 		})
 
@@ -1245,18 +1236,16 @@ func (manager *MCPManager) connect(serverCtx context.Context, server *mcpServer,
 	return connection, tools, nil
 }
 
-// serverProcess prepares a server's command to run in the project
-// directory, with the environment it is configured with.
-func (manager *MCPManager) serverProcess(serverCtx context.Context, config MCPServerConfig) *exec.Cmd {
-	process := programProcess(serverCtx, manager.directory, append([]string{config.Command}, config.Args...))
+// serverProgram is a server's command, to run in the project directory
+// with the environment it is configured with.
+func (manager *MCPManager) serverProgram(config MCPServerConfig) tools.Program {
+	program := tools.Program{Name: config.Command, Arguments: config.Args, Folder: manager.directory}
 
 	for name, value := range config.Env {
-		process.Env = append(process.Env, name+"="+os.ExpandEnv(value))
+		program.Environment = append(program.Environment, name+"="+os.ExpandEnv(value))
 	}
 
-	process.WaitDelay = mcpStopTimeout
-
-	return process
+	return program
 }
 
 func initialize(ctx context.Context, connection *mcpConnection) ([]mcpTool, error) {

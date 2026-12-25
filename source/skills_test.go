@@ -169,34 +169,36 @@ func TestSkillTool(test *testing.T) {
 
 	skillStore.SetEnabled("notes", true)
 
-	// Long instructions end at a whole line, with where to read on.
+	// Long instructions come in parts, and the model reads on with
+	// focus__read_rest, which needs the conversation of an agent.
 	var longInstructions strings.Builder
 
 	for lineNumber := 1; lineNumber <= 400; lineNumber++ {
 		longInstructions.WriteString("This is one line of a long set of instructions.\n")
 	}
 
-	writeSkillFile(test, projectDirectory, "long", "---\nname: long\ndescription: Long.\n---\n\n"+longInstructions.String())
-	result = runTool(context.Background(), projectDirectory, ToolCall{Name: "focus__skill", Arguments: `{"name":"long"}`})
+	agent, directory := newCheckedAgent(test)
+	skillStore = NewSkillStore(directory, SkillsConfig{})
+	writeSkillFile(test, directory, "long", "---\nname: long\ndescription: Long.\n---\n\n"+longInstructions.String())
 
-	if len(result) > skillOutputBytes || !strings.Contains(result, "Read .focus/skills/long/SKILL.md with offset") {
-		test.Fatalf("long result of %d bytes ends with %q", len(result), result[max(len(result)-120, 0):])
+	results := runCalls(test, agent, ToolCall{Name: "focus__skill", Arguments: `{"name":"long"}`})
+	note := results[0][strings.LastIndex(results[0], "[note:"):]
+	var resultID string
+
+	if len(results[0]) > skillOutputBytes || !strings.Contains(note, "focus__read_rest") {
+		test.Fatalf("long result of %d bytes ends with %q", len(results[0]), note)
 	}
 
-	// The offset given is the first line not shown. The file's first five
-	// lines are the frontmatter and the empty line after it.
-	var offset int
-	note := result[strings.LastIndex(result, "with offset ")+len("with offset "):]
-
-	if _, err := fmt.Sscanf(note, "%d", &offset); err != nil {
-		test.Fatalf("no offset in %q: %v", note, err)
+	if _, err := fmt.Sscanf(note[strings.Index(note, `id "`)+len(`id "`):], "%s", &resultID); err != nil {
+		test.Fatalf("no id in %q: %v", note, err)
 	}
 
-	shownLines := strings.Count(result, "This is one line")
-	const frontmatterLines = 5
+	resultID = strings.Trim(resultID, `".,`)
+	shownLines := strings.Count(results[0], "This is one line")
+	rest := runCalls(test, agent, ToolCall{Name: "focus__read_rest", Arguments: fmt.Sprintf(`{"id":%q,"offset":%d}`, resultID, shownLines+1)})
 
-	if offset != frontmatterLines+shownLines+1 {
-		test.Errorf("offset %d after %d shown lines", offset, shownLines)
+	if strings.HasPrefix(rest[0], "Error") || !strings.Contains(rest[0], "This is one line") {
+		test.Errorf("the rest: %q", rest[0][:min(len(rest[0]), 200)])
 	}
 }
 

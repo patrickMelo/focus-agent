@@ -25,7 +25,6 @@ type LimitsConfig struct {
 	ReplyTokens     int `json:"reply_tokens"`      // the longest reply, so that a reasoning loop ends
 	ShellTimeout    int `json:"shell_timeout"`     // seconds a command may run
 	OutputKB        int `json:"output_kb"`         // the most a tool's result holds
-	ReadLines       int `json:"read_lines"`        // lines focus__read returns when the model gives no limit
 	SearchResults   int `json:"search_results"`    // results focus__web_search returns
 	MCPStartTimeout int `json:"mcp_start_timeout"` // seconds an MCP server has to start, unless it sets its own
 	MCPCallTimeout  int `json:"mcp_call_timeout"`  // seconds an MCP tool call may take, unless its server sets its own
@@ -50,7 +49,6 @@ var limitRanges = []limitRange{
 	{func(limits *LimitsConfig) *int { return &limits.ReplyTokens }, 1024, 262144, 32768, "the reply limit, in tokens,"},
 	{func(limits *LimitsConfig) *int { return &limits.ShellTimeout }, 10, 3600, 120, "the command time limit, in seconds,"},
 	{func(limits *LimitsConfig) *int { return &limits.OutputKB }, 2, 64, 8, "the tool output limit, in KB,"},
-	{func(limits *LimitsConfig) *int { return &limits.ReadLines }, 50, 5000, 500, "the lines a read returns"},
 	{func(limits *LimitsConfig) *int { return &limits.SearchResults }, 1, 20, 8, "the web search results"},
 	{func(limits *LimitsConfig) *int { return &limits.MCPStartTimeout }, 5, 600, 90, "the MCP start time limit, in seconds,"},
 	{func(limits *LimitsConfig) *int { return &limits.MCPCallTimeout }, 5, 3600, 120, "the MCP call time limit, in seconds,"},

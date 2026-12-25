@@ -174,6 +174,10 @@ func saveImage(directory string, data []byte) (ImageRef, error) {
 	folder := imageFolder(directory)
 	path := filepath.Join(folder, ref.Name)
 
+	if err := focusLinkError(folder); err != nil {
+		return ImageRef{}, err
+	}
+
 	if _, err := os.Stat(path); err == nil {
 		return ref, nil
 	}
@@ -238,7 +242,13 @@ func imageDataURL(directory string, ref ImageRef) (string, error) {
 		return "", fmt.Errorf("%q is not an image name", ref.Name)
 	}
 
-	data, err := os.ReadFile(filepath.Join(imageFolder(directory), ref.Name))
+	path := filepath.Join(imageFolder(directory), ref.Name)
+
+	if err := focusLinkError(path); err != nil {
+		return "", err
+	}
+
+	data, err := os.ReadFile(path)
 
 	if err != nil {
 		return "", err
@@ -405,6 +415,13 @@ func (app *App) handleImage(response http.ResponseWriter, request *http.Request)
 		return
 	}
 
+	path := filepath.Join(imageFolder(app.directory), name)
+
+	if focusLinkError(path) != nil {
+		http.NotFound(response, request)
+		return
+	}
+
 	response.Header().Set("Cache-Control", "private, max-age=86400, immutable")
-	http.ServeFile(response, request, filepath.Join(imageFolder(app.directory), name))
+	http.ServeFile(response, request, path)
 }

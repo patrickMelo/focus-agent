@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	tools "github.com/patrickMelo/focus-tools/package"
 )
 
 // ApprovalConfig holds the rules for calls that run without asking. Each
@@ -56,7 +58,7 @@ func parseApprovalRule(text string) (approvalRule, error) {
 
 	// A tool that acts on nothing a rule can name gives no subject to
 	// match, so such a rule would never apply and every call would still ask.
-	if subjectPattern != "" && !strings.Contains(toolPattern, "*") && !slices.Contains(toolsWithSubjects, toolPattern) {
+	if subjectPattern != "" && !strings.Contains(toolPattern, "*") && !hasSubjects(toolPattern) {
 		return approvalRule{}, fmt.Errorf("%q names what %s acts on, but a rule for it can only name the whole tool; write just: %s", text, toolPattern, toolPattern)
 	}
 
@@ -116,9 +118,6 @@ func isAllowedByRules(rules []string, directory string, call ToolCall) bool {
 	return false
 }
 
-// The file tools that change what they act on.
-var changingFileTools = []string{"focus__edit", "focus__write", "focus__move", "focus__delete"}
-
 // changesInstructions reports whether a call could change AGENTS.md, the
 // instructions the model takes as the owner's. Such a call always asks: no
 // rule covers it, and Always Allow offers none, so the model cannot rewrite
@@ -127,15 +126,26 @@ var changingFileTools = []string{"focus__edit", "focus__write", "focus__move", "
 // call that names it, as a server's own file tools could. A call that
 // reaches the file without naming it is beyond what a rule check can see.
 func changesInstructions(directory string, call ToolCall) bool {
-	if call.Name == "focus__shell" || !strings.HasPrefix(call.Name, builtInNamespace+mcpToolSeparator) {
+	// Only a tool Focus has is its own: an MCP server named focus_ offers
+	// tools whose names start with focus__ too.
+	if call.Name == shellTool.Name || findTool(call.Name) == nil {
 		return namesInstructions(call.Arguments)
 	}
 
-	if !slices.Contains(changingFileTools, call.Name) {
+	// Arguments that do not check name no subjects, so the text decides:
+	// such a call is refused before it runs, but this check must not count
+	// on that.
+	prepared, isPrepared := commandCall(call)
+
+	if !isPrepared {
+		return isRunByLibrary(call.Name) && namesInstructions(call.Arguments)
+	}
+
+	if prepared.Command.Effect == tools.Reads {
 		return false
 	}
 
-	subjects, _ := callSubjects(directory, call)
+	subjects, _ := commandSubjects(directory, prepared)
 	instructionsPath := realPath(directory, instructionsFileName)
 
 	return slices.Contains(subjects, instructionsPath)
@@ -188,48 +198,23 @@ func allMatch(pattern string, subjects []string) bool {
 // every one of, and whether they are paths. A shell command made of several
 // has none, so it matches no pattern.
 func callSubjects(directory string, call ToolCall) ([]string, bool) {
-	var arguments struct {
-		Command string `json:"command"`
-		From    string `json:"from"`
-		To      string `json:"to"`
-		URL     string `json:"url"`
-	}
-
-	if json.Unmarshal([]byte(call.Arguments), &arguments) != nil {
-		return nil, false
-	}
-
-	switch call.Name {
-	case "focus__shell":
-		command := strings.TrimSpace(arguments.Command)
-
-		for _, mark := range compoundShellMarks {
-			if strings.Contains(command, mark) {
-				return nil, false
-			}
-		}
-
-		return []string{command}, false
-
-	// Looking around without a path looks at the project.
-	case "focus__read", "focus__edit", "focus__write", "focus__delete", "focus__list", "focus__search":
-		return []string{realPath(directory, callPath(call))}, true
-
-	// A move is allowed by a rule that covers where it starts and where it
-	// ends: move notes/* cannot take a file out of notes.
-	case "focus__move":
-		return []string{realPath(directory, arguments.From), realPath(directory, arguments.To)}, true
-
-	case "focus__fetch":
-		return []string{arguments.URL}, false
+	if prepared, isCommand := commandCall(call); isCommand {
+		return commandSubjects(directory, prepared)
 	}
 
 	return nil, false
 }
 
-// toolsWithSubjects are the tools whose rules name what they act on; Always
-// Allow offers a rule for one of them only when it can name it exactly.
-var toolsWithSubjects = []string{"focus__shell", "focus__read", "focus__edit", "focus__write", "focus__delete", "focus__list", "focus__search", "focus__move", "focus__fetch"}
+// hasSubjects reports whether rules for a tool can name what it acts on;
+// Always Allow offers a rule for one of them only when it can name it
+// exactly. A built-in command says so in its arguments.
+func hasSubjects(toolName string) bool {
+	if tool := findTool(toolName); tool != nil && tool.Command != nil {
+		return tool.Command.HasOwnSubjects || slices.ContainsFunc(tool.Command.Parameters, func(parameter tools.Parameter) bool { return parameter.Subject })
+	}
+
+	return slices.Contains([]string{"focus__shell", "focus__edit", "focus__write", "focus__delete", "focus__move"}, toolName)
+}
 
 // realPath is the absolute, clean path a call names, or empty. Focus never
 // follows a link, and the tools refuse a path through one, so this is where
@@ -294,7 +279,7 @@ func suggestedRule(directory string, call ToolCall) string {
 		return ""
 	}
 
-	if !slices.Contains(toolsWithSubjects, call.Name) {
+	if !hasSubjects(call.Name) {
 		return call.Name
 	}
 

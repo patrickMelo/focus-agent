@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	tools "github.com/patrickMelo/focus-tools/package"
 )
 
 // A reply that only looks like an answer gets one more round, with a note
@@ -138,7 +140,7 @@ func TestPlaceholderLines(test *testing.T) {
 		"call(...args)":                          false,
 		"{...state}":                             false,
 	} {
-		if isPlaceholderLine(line) != isPlaceholder {
+		if tools.IsStandIn(line) != isPlaceholder {
 			test.Errorf("%q: placeholder %v", line, !isPlaceholder)
 		}
 	}

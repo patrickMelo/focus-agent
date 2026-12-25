@@ -25,6 +25,7 @@ const skillsTag = document.getElementById("skills-tag");
 const trustForget = document.getElementById("trust-forget");
 const contextButton = document.getElementById("context-button");
 const projectPath = document.getElementById("project-path");
+const appVersion = document.getElementById("app-version");
 const resetButton = document.getElementById("reset-button");
 const wipeButton = document.getElementById("wipe-button");
 const compactButton = document.getElementById("compact-button");
@@ -627,39 +628,22 @@ function parseArguments(rawArguments) {
 	return null;
 }
 
-function summarizeToolCall(toolName, toolArguments) {
+// A tool outside the library, such as an MCP server's, a switch or a
+// subagent, is described by its arguments: what it acts on says the most,
+// and failing that its first text argument. Built-in commands describe
+// themselves, in event.call.
+function summarizeOtherCall(toolName, toolArguments) {
 	if (!toolArguments) {
 		return "";
-	}
-
-	if (toolName === "focus__shell") {
-		return String(toolArguments.command ?? "").split("\n")[0];
 	}
 
 	if (toolName === "focus__subagent") {
 		return String(toolArguments.task ?? "").split("\n")[0];
 	}
 
-	if (toolName === "focus__move") {
-		return `${toolArguments.from ?? ""} → ${toolArguments.to ?? ""}`;
-	}
-
-	if (toolName === "focus__search") {
-		const where = toolArguments.path && toolArguments.path !== "." ? ` in ${toolArguments.path}` : "";
-
-		return `${toolArguments.pattern ?? ""}${where}${toolArguments.glob ? ` (${toolArguments.glob})` : ""}`;
-	}
-
-	if (toolName === "focus__list") {
-		return String(toolArguments.path || ".");
-	}
-
-	// Otherwise what a call acts on says the most, and failing that its
-	// first text argument, as for a tool of an MCP server.
 	const firstText = Object.values(toolArguments).find((value) => typeof value === "string");
-	const subject = builtInTools.includes(toolName) ? toolArguments.path ?? toolArguments.query ?? toolArguments.url ?? toolArguments.name : null;
 
-	return String(subject ?? firstText ?? "").split("\n")[0];
+	return String(firstText ?? "").split("\n")[0];
 }
 
 // A text argument too long for the call's line, such as a subagent's task
@@ -668,14 +652,9 @@ function isLongText(value) {
 	return typeof value === "string" && (value.includes("\n") || value.length > 80);
 }
 
-function describeToolCall(details, toolName, toolArguments, rawArguments) {
+function describeOtherCall(details, toolName, toolArguments, rawArguments) {
 	if (!toolArguments) {
 		details.append(createElement("pre", "", rawArguments));
-		return;
-	}
-
-	if (toolName === "focus__shell") {
-		details.append(createElement("pre", "", toolArguments.command));
 		return;
 	}
 
@@ -684,136 +663,204 @@ function describeToolCall(details, toolName, toolArguments, rawArguments) {
 		return;
 	}
 
-	// Changes to a file are coloured as the language its name suggests.
-	const languageName = languageForPath(toolArguments.path);
-
-	if (toolName === "focus__edit") {
-		showCode(details.appendChild(createElement("pre", "removed-text")), String(toolArguments.old_string ?? ""), languageName);
-		showCode(details.appendChild(createElement("pre", "added-text")), String(toolArguments.new_string ?? ""), languageName);
-		return;
-	}
-
-	if (toolName === "focus__write") {
-		showCode(details.appendChild(createElement("pre", "added-text")), String(toolArguments.content ?? ""), languageName);
-		return;
-	}
-
 	for (const value of Object.values(toolArguments).filter(isLongText)) {
 		details.append(createElement("div", "call-text", value));
 	}
 }
 
-// The right end of a call's line says what it did, so the card rarely has
-// to be opened: which lines a read covers, how big an edit is, and later
-// why a call failed.
-function measureToolCall(toolName, toolArguments) {
-	if (!toolArguments) {
-		return "";
+// ------------------------------------------------------------------ Blocks
+
+// A block is a part of what a built-in command shows: of its result, or of
+// what a call will do. Its kind says how to draw it; text stays text.
+// seenSpans are the parts of the block the model was shown, or null when
+// it was shown all of the result.
+function createBlock(block, seenSpans = null) {
+	const element = createElement("div", "result-part");
+	const languageName = block.language || languageForPath(block.path);
+
+	if (block.title) {
+		element.append(createElement("div", "part-title", block.title));
 	}
 
-	if ((toolName === "focus__read" || toolName === "focus__fetch") && Number(toolArguments.offset) > 1) {
-		return `from line ${toolArguments.offset}`;
-	}
+	switch (block.kind) {
+		case "code":
+			element.append(createNumberedCode(block.text ?? "", block.first_line || 1, languageName, seenSpans));
+			break;
 
-	if (toolName === "focus__edit") {
-		return `+${countLines(toolArguments.new_string)} −${countLines(toolArguments.old_string)}`;
-	}
+		case "diff":
+			showCode(element.appendChild(createElement("pre", "removed-text")), block.before ?? "", languageName);
+			showCode(element.appendChild(createElement("pre", "added-text")), block.after ?? "", languageName);
+			break;
 
-	if (toolName === "focus__write") {
-		return `+${countLines(toolArguments.content)} lines`;
-	}
+		case "markdown": {
+			const markdown = createElement("div", "answer markdown-part");
 
-	return "";
-}
-
-function countLines(text) {
-	const content = String(text ?? "");
-
-	return content === "" ? 0 : content.replace(/\n$/, "").split("\n").length;
-}
-
-// The same place, once the result is in.
-function measureToolResult(toolName, status, resultText, measuredCall, firstLine) {
-	if (status === "untrusted") {
-		return "not run: folder not trusted";
-	}
-
-	if (resultText === "The user denied this action.") {
-		return "denied";
-	}
-
-	if (resultText === "[stopped by the user]") {
-		return "stopped";
-	}
-
-	if (status === "skipped") {
-		return "not run";
-	}
-
-	if (status === "failed") {
-		const exitCode = resultText.match(/\[exit code (\d+)\]$/);
-
-		if (exitCode) {
-			return `exit ${exitCode[1]}`;
+			updateMarkdown(markdown, block.text ?? "", []);
+			element.append(markdown);
+			break;
 		}
 
-		if (resultText.includes("[killed:")) {
-			return "timed out";
-		}
+		case "table":
+			element.append(createTable(block.columns ?? [], block.rows ?? []));
+			break;
 
-		return resultText.replace(/^Error:\s*/, "").split("\n")[0];
+		case "facts":
+			for (const fact of block.facts ?? []) {
+				element.append(createElement("div", "fact", fact.value ? `${fact.name}: ${fact.value}` : fact.name));
+			}
+
+			break;
+
+		// The images a result has are drawn from event.images, which the
+		// page can load.
+		case "image":
+			return null;
+
+		default:
+			element.append(createElement("pre", "tool-result", block.text ?? ""));
 	}
 
-	if (toolName === "focus__read" || toolName === "focus__fetch") {
-		return measureShownLines(toolName, resultText, firstLine) || measuredCall;
+	// What others wrote, such as a page that was fetched.
+	if (block.source) {
+		element.append(createElement("div", "part-source", `From ${block.source}.`));
 	}
 
-	if (toolName === "focus__web_search") {
-		const resultCount = resultText.split("\n").filter((line) => /^\d+\. /.test(line)).length;
-
-		return resultCount === 1 ? "1 result" : `${resultCount} results`;
-	}
-
-	if (toolName === "focus__search") {
-		const matchCount = resultText === "No matches." ? 0 : resultText.split("\n").filter((line) => /^.+:\d+: /.test(line)).length;
-		const isCut = resultText.includes("[stopped after");
-
-		return matchCount === 1 ? "1 match" : `${matchCount}${isCut ? "+" : ""} matches`;
-	}
-
-	if (toolName === "focus__list") {
-		const entryCount = resultText === "(empty directory)" ? 0 : resultText.split("\n").filter((line) => line !== "" && !line.startsWith("[")).length;
-
-		return entryCount === 1 ? "1 entry" : `${entryCount} entries`;
-	}
-
-	return measuredCall;
+	return element;
 }
 
-// Which lines of a file or page the model got. A read cut short says so in
-// its last line; a whole one is counted: focus__read numbers its lines, and
-// focus__fetch's come after a heading and an empty line.
-function measureShownLines(toolName, resultText, firstLine) {
-	const shownLines = resultText.match(/\[showing lines (\d+)-(\d+) of (\d+)\. .*\]$/);
+// Code keeps the numbers of its lines beside it, apart from the text, so
+// that copying it takes only the code.
+function createNumberedCode(code, firstLine, languageName, seenSpans = null) {
+	const container = createElement("div", "numbered-code");
+	const lines = code === "" ? [] : code.replace(/\n$/, "").split("\n");
+	const parts = seenParts(seenSpans, firstLine, lines.length);
+	const numbersColumn = container.appendChild(createElement("div", "line-numbers"));
+	const codeColumn = container.appendChild(createElement("div", "code-lines"));
 
-	if (shownLines) {
-		return `lines ${shownLines[1]}–${shownLines[2]} of ${shownLines[3]}`;
+	for (const part of parts) {
+		const partClass = part.isSeen ? "" : "unseen";
+		const numbers = lines.slice(part.start, part.end).map((_, offset) => String(firstLine + part.start + offset));
+
+		numbersColumn.append(createElement("pre", partClass, numbers.join("\n")));
+		// A pre draws no line for a last empty one, which would move the code
+		// below a part ending in one up from its numbers; a final line break
+		// keeps every line, as a pre draws none for that itself.
+		showCode(codeColumn.appendChild(createElement("pre", partClass)), lines.slice(part.start, part.end).join("\n") + "\n", languageName);
 	}
 
-	const pageStart = resultText.indexOf("\n\n");
-	const lineCount = toolName === "focus__read"
-		? resultText.split("\n").filter((line) => /^\d+\t/.test(line)).length
-		: (pageStart < 0 ? 0 : resultText.slice(pageStart + 2).replace(/\n$/, "").split("\n").length);
+	const firstSeen = parts.find((part) => part.isSeen && part.start > 0);
 
-	if (lineCount === 0) {
-		return "";
+	// A closed card has no size; the code opens at the first line the model
+	// saw once it is first shown.
+	if (firstSeen && parts.length > 1) {
+		const observer = new ResizeObserver(() => {
+			if (container.clientHeight === 0) {
+				return;
+			}
+
+			observer.disconnect();
+
+			const lineHeight = parseFloat(getComputedStyle(codeColumn.firstChild).lineHeight) || 18;
+			container.scrollTop = Math.max((firstSeen.start - 1) * lineHeight, 0);
+		});
+
+		observer.observe(container);
 	}
 
-	if (firstLine > 1) {
-		return `lines ${firstLine}–${firstLine + lineCount - 1}`;
+	return container;
+}
+
+// A long result reaches the model in parts, but the page keeps all of it,
+// so the lines the model was not shown are dimmed. seenParts splits the
+// lines, from 0, into runs it saw and runs it did not: one run when it saw
+// them all (seenSpans null). The spans count lines as the block numbers
+// them. A block with none, or one of 0 to 0 (the model was told only that
+// nothing is there), was not shown at all. A result shortened for keeping
+// can have lost the lines a span names.
+function seenParts(seenSpans, firstLine, lineCount) {
+	if (!seenSpans) {
+		return [{ start: 0, end: lineCount, isSeen: true }];
 	}
 
-	return lineCount === 1 ? "1 line" : `${lineCount} lines`;
+	const seenRanges = seenSpans
+		.filter((span) => span.first > 0)
+		.map((span) => [Math.max(span.first - firstLine, 0), Math.min(span.last - firstLine + 1, lineCount)])
+		.filter(([start, end]) => start < end)
+		.sort((left, right) => left[0] - right[0]);
+
+	const parts = [];
+	let position = 0;
+
+	for (const [start, end] of seenRanges) {
+		if (start > position) {
+			parts.push({ start: position, end: start, isSeen: false });
+		}
+
+		if (end > Math.max(start, position)) {
+			parts.push({ start: Math.max(start, position), end, isSeen: true });
+		}
+
+		position = Math.max(position, end);
+	}
+
+	if (position < lineCount) {
+		parts.push({ start: position, end: lineCount, isSeen: false });
+	}
+
+	return parts;
+}
+
+function createTable(columns, rows) {
+	const table = createElement("table", "result-table");
+	const headRow = table.createTHead().insertRow();
+
+	for (const column of columns) {
+		headRow.append(createElement("th", "", column));
+	}
+
+	const body = table.createTBody();
+
+	for (const row of rows) {
+		const tableRow = body.insertRow();
+
+		for (const cell of row) {
+			tableRow.append(createElement("td", "", cell));
+		}
+	}
+
+	return table;
+}
+
+// A built-in command's result as it should be read: its own words, its
+// warnings, and its blocks.
+function createDisplay(display) {
+	const container = createElement("div", "tool-display");
+
+	if (display.text) {
+		container.append(createElement("pre", "tool-result", display.text));
+	}
+
+	for (const warning of display.warnings ?? []) {
+		container.append(createElement("div", "result-warning", warning));
+	}
+
+	// Empty when the model was shown all of it, or when it cannot be told.
+	const shown = display.shown ?? [];
+
+	for (const [blockIndex, block] of (display.blocks ?? []).entries()) {
+		const seenSpans = shown.length > 0 ? shown.filter((span) => span.block === blockIndex) : null;
+		const element = createBlock(block, seenSpans);
+
+		if (element) {
+			container.append(element);
+		}
+	}
+
+	if (display.is_cut) {
+		container.append(createElement("div", "result-warning", "Shortened: the whole result was too large to keep."));
+	}
+
+	return container;
 }
 
 function showToolCall(event) {
@@ -824,13 +871,32 @@ function showToolCall(event) {
 	const result = createElement("pre", "tool-result", "running…");
 	const resultBlock = createElement("div", "result-block");
 	const copyButton = createCopyButton(() => toolCalls.get(event.id)?.resultText ?? "", "Copy the output");
-	const measuredCall = measureToolCall(event.tool, toolArguments);
+	const measuredCall = event.call?.measure ?? "";
 	const meta = createElement("span", "tool-meta", measuredCall);
+	const callSummary = event.call ? event.call.summary : summarizeOtherCall(event.tool, toolArguments);
 
 	summary.append(createElement("span", "tool-name", event.tool));
-	summary.append(createElement("span", "tool-summary", summarizeToolCall(event.tool, toolArguments)));
+	summary.append(createElement("span", "tool-summary", callSummary));
 	summary.append(meta);
-	describeToolCall(details, event.tool, toolArguments, event.args);
+
+	if (event.call) {
+		for (const block of event.call.preview ?? []) {
+			const element = createBlock(block);
+
+			if (element) {
+				details.append(element);
+			}
+		}
+
+		// The open card hides a command's line, as it shows the command
+		// below; calls saved before it did need it drawn here.
+		if (event.tool === "focus__shell" && !event.call.preview?.length) {
+			details.append(createElement("pre", "tool-result", toolArguments.command ?? ""));
+		}
+	} else {
+		describeOtherCall(details, event.tool, toolArguments, event.args);
+	}
+
 	disclosure.dataset.tool = event.tool;
 
 	// A subagent's card holds its task, its own calls and its report. It is
@@ -858,13 +924,13 @@ function showToolCall(event) {
 		parentCall.steps.append(disclosure);
 		parentCall.callCount++;
 		parentCall.meta.textContent = countCalls(parentCall.callCount);
-		chatActivity.show(`Subagent: ${event.tool} ${summarizeToolCall(event.tool, toolArguments)}`.trim());
+		chatActivity.show(`Subagent: ${event.tool} ${callSummary}`.trim());
 	} else {
 		addToTranscript(disclosure);
 		chatActivity.show(`Running ${event.tool}…`);
 	}
 
-	toolCalls.set(event.id, { toolName: event.tool, disclosure, details, result, copyButton, resultText: "", steps, meta, measuredCall, firstLine: Math.max(Number(toolArguments?.offset) || 1, 1), approval: null, startTime: event.time ?? null, callCount: 0 });
+	toolCalls.set(event.id, { toolName: event.tool, disclosure, details, result, copyButton, resultText: "", steps, meta, measuredCall, approval: null, startTime: event.time ?? null, callCount: 0 });
 }
 
 function countCalls(callCount) {
@@ -896,16 +962,7 @@ function showApprovalRequest(event) {
 			return;
 		}
 
-		// The answer is given, so the buttons go now rather than when the
-		// call ends, which for a long command can be minutes.
-		removeApproval(toolCall);
-
-		if (toolCall.disclosure.dataset.status === "waiting") {
-			toolCall.disclosure.dataset.status = "running";
-			toolCall.result.hidden = false;
-			toolCall.result.textContent = "running…";
-			chatActivity.show(`Running ${toolCall.toolName}…`);
-		}
+		showApprovalAnswered(toolCall, true);
 	}
 
 	const approveButton = createButton("Approve", "", () => approve(""), "Enter");
@@ -954,8 +1011,12 @@ function showApprovalRequest(event) {
 
 		approval.scrollIntoView({ block: "nearest" });
 
-		// Keys go to the request, unless the user is writing their next message.
-		const isWriting = document.activeElement === inputText && inputText.value !== "";
+		// Keys go to the request, unless the user is writing: their next
+		// message, or in a field of Settings, where Space or Enter would
+		// otherwise approve a call they have not seen.
+		const active = document.activeElement;
+		const isEmptyInput = active === inputText && inputText.value === "";
+		const isWriting = !isEmptyInput && active?.matches("input, textarea, select, [contenteditable]");
 
 		if (!isWriting) {
 			approveButton.focus({ preventScroll: true });
@@ -980,8 +1041,12 @@ function showHint() {
 	composerHint.textContent = approvalWaiting ? "Waiting for your approval" : usualHint;
 }
 
-// The status only picks the colour of the dot on the tool call's line.
-function resultStatus(toolName, resultText) {
+// The status only picks the colour of the dot on the tool call's line. A
+// built-in command says how it went; for the rest, and for calls Focus
+// itself refused, the text tells.
+const outcomeStatuses = { succeeded: "done", failed: "failed", partial: "partial", unsure: "partial", "not run": "failed" };
+
+function resultStatus(toolName, resultText, display) {
 	const notRun = ["The user denied this action.", "[stopped by the user]"];
 
 	// Refused because the folder is not trusted: the user can change that.
@@ -993,6 +1058,10 @@ function resultStatus(toolName, resultText) {
 		return "skipped";
 	}
 
+	if (display) {
+		return outcomeStatuses[display.outcome] ?? "done";
+	}
+
 	if (resultText.startsWith("Error:")) {
 		return "failed";
 	}
@@ -1002,15 +1071,37 @@ function resultStatus(toolName, resultText) {
 		return "partial";
 	}
 
-	// Only a command ends with these notes; a file that was read may simply
-	// contain the same words.
-	const commandFailed = /\[exit code \d+\]$/.test(resultText) || resultText.includes("[killed:");
+	return "done";
+}
 
-	if (toolName === "focus__shell" && commandFailed) {
-		return "failed";
+// The right end of a call's line says what it did, so the card rarely has
+// to be opened.
+function resultMeasure(status, resultText, display, measuredCall) {
+	if (status === "untrusted") {
+		return "not run: folder not trusted";
 	}
 
-	return "done";
+	if (resultText === "The user denied this action.") {
+		return "denied";
+	}
+
+	if (resultText === "[stopped by the user]") {
+		return "stopped";
+	}
+
+	if (status === "skipped") {
+		return "not run";
+	}
+
+	if (display?.measure) {
+		return display.measure;
+	}
+
+	if (status === "failed") {
+		return resultText.replace(/^Error:\s*/, "").split("\n")[0];
+	}
+
+	return measuredCall;
 }
 
 function showToolResult(event) {
@@ -1020,14 +1111,25 @@ function showToolResult(event) {
 		return;
 	}
 
-	const status = resultStatus(toolCall.toolName, event.text);
+	// An empty result comes with no text at all.
+	const resultText = event.text ?? "";
+	const status = resultStatus(toolCall.toolName, resultText, event.display);
 
 	toolCall.result.hidden = false;
-	toolCall.result.textContent = event.text;
-	toolCall.resultText = event.text;
-	toolCall.copyButton.hidden = event.text.trim() === "";
+	toolCall.result.textContent = resultText;
+	toolCall.resultText = resultText;
+	toolCall.copyButton.hidden = resultText.trim() === "";
 	toolCall.disclosure.dataset.status = status;
-	toolCall.meta.textContent = measureToolResult(toolCall.toolName, status, event.text, toolCall.measuredCall, toolCall.firstLine);
+	toolCall.meta.textContent = resultMeasure(status, resultText, event.display, toolCall.measuredCall);
+
+	// A built-in command's result is drawn from what it says it is; the
+	// Copy button still gives the text the model read.
+	if (event.display && !toolCall.steps) {
+		const display = createDisplay(event.display);
+
+		toolCall.result.replaceWith(display);
+		toolCall.result = display;
+	}
 	toolCall.meta.title = toolCall.meta.textContent;
 
 	// An image focus__read gave the model shows in the card, and its size is
@@ -1052,19 +1154,23 @@ function showToolResult(event) {
 		toolCall.disclosure.open = false;
 	}
 
-	// A skill's instructions are markdown, and read better as such.
-	if (toolCall.toolName === "focus__skill" && status === "done") {
-		const instructions = createElement("div", "answer skill-result");
-
-		updateMarkdown(instructions, event.text, []);
-		toolCall.result.replaceWith(instructions);
-		toolCall.result = instructions;
-	}
-
 	// A request opened the card; once the call is done it folds again.
 	if (toolCall.wasAsked) {
 		removeApproval(toolCall);
 		toolCall.disclosure.open = false;
+	}
+}
+
+// The answer is given, so the buttons go now rather than when the call
+// ends, which for a long command can be minutes.
+function showApprovalAnswered(toolCall, isAllowed) {
+	removeApproval(toolCall);
+
+	if (isAllowed && toolCall.disclosure.dataset.status === "waiting") {
+		toolCall.disclosure.dataset.status = "running";
+		toolCall.result.hidden = false;
+		toolCall.result.textContent = "running…";
+		chatActivity.show(`Running ${toolCall.toolName}…`);
 	}
 }
 
@@ -1576,6 +1682,18 @@ function handleEvent(event) {
 			showApprovalRequest(event);
 			break;
 
+		// A call can run long after its answer: a page opened meanwhile
+		// must not offer to answer it again.
+		case "approval_answered": {
+			const toolCall = toolCalls.get(event.id);
+
+			if (toolCall) {
+				showApprovalAnswered(toolCall, event.enabled);
+			}
+
+			break;
+		}
+
 		case "tool_result":
 			showToolResult(event);
 			break;
@@ -1631,6 +1749,10 @@ function handleEvent(event) {
 
 		case "archive":
 			showArchiveState(Boolean(event.enabled));
+			break;
+
+		case "version":
+			appVersion.textContent = event.text;
 			break;
 
 		case "project":
@@ -3200,8 +3322,7 @@ const limitFields = [
 	{ key: "compact_at", label: "Compact at, % of context", min: 40, max: 85, fallback: 80, hint: "When the conversation fills this much of the context, old tool output is dropped, and the conversation summarised if that is not enough. Lower leaves more room; higher keeps more." },
 	{ key: "temperature", label: "Temperature", min: 0, max: 2, step: 0.05, fallback: null, isOptional: true, placeholder: "Server's", hint: "Empty leaves it to the model server, which uses its command line or the model's own recommendation; best for thinking models, which can loop at a low one. Lower is more predictable." },
 	{ key: "reply_tokens", label: "Reply limit, tokens", min: 1024, max: 262144, fallback: 32768, hint: "The longest reply the model may write, reasoning included, so that a model caught in a loop stops. A cut reply is noted to the model, which goes on." },
-	{ key: "output_kb", label: "Output limit, KB", min: 2, max: 64, fallback: 8, hint: "A longer result keeps its start and end. Higher shows the model more, and fills a small context faster. Skills are never cut by it." },
-	{ key: "read_lines", label: "Lines per read", min: 50, max: 5000, fallback: 500, hint: "What focus__read returns when the model asks for no number of lines." },
+	{ key: "output_kb", label: "Output limit, KB", min: 2, max: 64, fallback: 8, hint: "A longer result comes in parts, and the model reads on. Higher shows the model more at once, and fills a small context faster. A skill comes in parts of at least 8 KB." },
 	{ key: "shell_timeout", label: "Command limit, seconds", min: 10, max: 3600, fallback: 120, hint: "A command still running after this long is stopped." },
 	{ key: "search_results", label: "Search results", min: 1, max: 20, fallback: 8, hint: "How many results focus__web_search returns." },
 	{ key: "mcp_start_timeout", label: "Start limit, seconds", min: 5, max: 600, fallback: 90, hint: "How long an MCP server has to start and list its tools. A server can set its own in its form." },
@@ -3644,7 +3765,7 @@ function showConnection(settings) {
 const modelFields = document.getElementById("model-fields");
 const generalFields = document.getElementById("general-fields");
 const modelLimitKeys = ["max_rounds", "subagent_rounds", "compact_at", "temperature", "reply_tokens"];
-const toolLimitKeys = ["output_kb", "read_lines", "shell_timeout", "search_results"];
+const toolLimitKeys = ["output_kb", "shell_timeout", "search_results"];
 const mcpLimitKeys = ["mcp_start_timeout", "mcp_call_timeout"];
 
 function limitInputsFor(keys) {

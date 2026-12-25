@@ -413,6 +413,13 @@ button.copy-button:hover,
 	letter-spacing: 0.02em;
 }
 
+/* The version stays quiet beside the name. */
+#app-version {
+	margin-left: -10px; /* close to the name, inside the bar's gap */
+	color: var(--muted-text);
+	font-size: 12px;
+}
+
 /* The model tag opens what the server says of its model. It opens to the
    right, as it sits at the left of the bar. */
 #model {
@@ -690,7 +697,7 @@ button.secondary.chosen {
 	font: 13px/1.5 system-ui, sans-serif;
 }
 
-.skill-result {
+.markdown-part {
 	font-size: 13px;
 }
 
@@ -1288,6 +1295,81 @@ summary::-webkit-details-marker {
 
 .tool-result {
 	color: var(--muted-text);
+}
+
+/* The parts of a built-in command's result, or of what a call will do. */
+.part-title,
+.part-source {
+	margin-top: 8px;
+	color: var(--muted-text);
+	font-size: 12px;
+}
+
+.result-warning {
+	margin-top: 8px;
+	color: var(--warning);
+	font-size: 12px;
+}
+
+.fact {
+	font-size: 13px;
+	line-height: 1.5;
+}
+
+/* Numbers and code scroll as one, and lines do not wrap, so that each
+   number stays beside its line. */
+.numbered-code {
+	display: flex;
+	max-height: 320px;
+	margin: 8px 0;
+	overflow: auto;
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: 8px;
+}
+
+/* Each column holds the lines in parts, seen or not by the model, which
+   follow on with no gap. */
+.tool-details .numbered-code pre {
+	max-height: none;
+	margin: 0;
+	padding: 0;
+	overflow: visible;
+	background: none;
+	border: none;
+	border-radius: 0;
+	white-space: pre;
+}
+
+.numbered-code .line-numbers {
+	flex: none;
+	padding: 10px 8px 10px 12px;
+	color: var(--muted-text);
+	text-align: right;
+	user-select: none;
+}
+
+.numbered-code .code-lines {
+	flex: 1;
+	padding: 10px 12px 10px 4px;
+}
+
+/* The lines the model was not shown are dimmed. */
+.numbered-code .unseen {
+	opacity: 0.45;
+}
+
+.result-table {
+	margin: 8px 0;
+	border-collapse: collapse;
+	font-size: 12px;
+}
+
+.result-table th,
+.result-table td {
+	padding: 2px 8px;
+	border: 1px solid var(--border);
+	text-align: left;
 }
 
 .approval {

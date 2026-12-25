@@ -53,11 +53,12 @@ func TestSearchFiles(test *testing.T) {
 
 	result := callTool(test, directory, "focus__search", map[string]any{"pattern": `func main\(`})
 
-	if result != "source/main.go:3: func main() {\n" {
+	// The binary file is not searched, and the model is told so.
+	if result != "source/main.go:3: func main() {\n[note: not looked at: 1 binary file.]" {
 		test.Errorf("search: %q", result)
 	}
 
-	if result := callTool(test, directory, "focus__search", map[string]any{"pattern": "(?i)FUNC MAIN", "glob": "*.md"}); result != "source/notes.md:1: func main is the start\n" {
+	if result := callTool(test, directory, "focus__search", map[string]any{"pattern": "(?i)FUNC MAIN", "glob": "*.md"}); result != "source/notes.md:1: func main is the start" {
 		test.Errorf("focus__search with case and glob: %q", result)
 	}
 
@@ -66,7 +67,7 @@ func TestSearchFiles(test *testing.T) {
 		test.Errorf("a glob with a folder: %q", result)
 	}
 
-	if result := callTool(test, directory, "focus__search", map[string]any{"pattern": "nothing here"}); result != "No matches." {
+	if result := callTool(test, directory, "focus__search", map[string]any{"pattern": "nothing here"}); !strings.HasPrefix(result, "No matches.") {
 		test.Errorf("focus__search without matches: %q", result)
 	}
 
@@ -82,7 +83,7 @@ func TestSearchFiles(test *testing.T) {
 
 	writeTestFile(test, directory, "many.txt", many.String())
 
-	if result := callTool(test, directory, "focus__search", map[string]any{"pattern": "match", "glob": "many.txt"}); !strings.Contains(result, fmt.Sprintf("stopped after %d matches", maxSearchMatches)) {
+	if result := callTool(test, directory, "focus__search", map[string]any{"pattern": "match", "glob": "many.txt"}); !strings.Contains(result, fmt.Sprintf("the matches after the first %d", maxSearchMatches)) {
 		test.Errorf("many matches end with: %q", result[max(0, len(result)-80):])
 	}
 }
@@ -186,6 +187,10 @@ func TestResolveWritablePath(test *testing.T) {
 	os.Symlink("loop-b", filepath.Join(projectDirectory, "loop-a"))
 	os.Symlink("loop-a", filepath.Join(projectDirectory, "loop-b"))
 
+	// A folder git would take for a bare repository, once it has a config.
+	os.MkdirAll(filepath.Join(projectDirectory, "bare-looking"), 0o755)
+	os.WriteFile(filepath.Join(projectDirectory, "bare-looking", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644)
+
 	testCases := []struct {
 		path      string
 		wantError string
@@ -218,6 +223,11 @@ func TestResolveWritablePath(test *testing.T) {
 		{".git/worktrees/w/commondir", "only be changed by the user"},
 		{".git/COMMIT_MESSAGE_DRAFT", ""},
 		{"source/config", ""},
+		{"bare/HEAD", "only be changed by the user"},
+		{"HEAD", "only be changed by the user"},
+		{"bare-looking/config", "only be changed by the user"},
+		{"bare-looking/hooks/fsmonitor", "only be changed by the user"},
+		{"bare-looking/notes.txt", ""},
 		{"", "path is required"},
 	}
 

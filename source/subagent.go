@@ -239,7 +239,6 @@ func (agent *Agent) subagentRun(call ToolCall, history []Message) *modelRun {
 			if usedShare() > compactAt() {
 				if prunedHistory, isPruned := prunedMessages(history); isPruned {
 					history = prunedHistory
-					agent.forgetSeenFiles(call.ID)
 					agent.forgetLooks(call.ID)
 				}
 			}

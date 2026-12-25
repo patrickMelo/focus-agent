@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+
+	tools "github.com/patrickMelo/focus-tools/package"
 )
 
 const (
@@ -67,6 +69,10 @@ type Record struct {
 	// the subagent's own conversation: the page shows it inside the call's
 	// card, and the main model never sees it.
 	Parent string `json:"parent,omitempty"`
+
+	// What the page shows of a built-in command's result, which the text
+	// the model was sent is only a part of.
+	Display *tools.Display `json:"display,omitempty"`
 }
 
 // historyMessage is the record's message as the model gets it again, with
@@ -103,6 +109,19 @@ type Session struct {
 	file *os.File
 }
 
+// focusLinkError refuses a path in .focus that goes through a symbolic
+// link, the last part included. A cloned repository can commit one, as
+// .gitignore leaves out folders and files of those names but not links, and
+// Focus then would read, write or delete where it leads: Wipe would empty
+// the folder a linked images folder points to.
+func focusLinkError(path string) error {
+	if link := linkInPath("", path, true); link != "" {
+		return fmt.Errorf("%s is a symbolic link, which Focus does not follow in .focus; make it a plain folder or file", link)
+	}
+
+	return nil
+}
+
 // OpenNamedSession loads the session of the given name stored in the
 // project directory, creating the .focus directory when needed, and
 // returns it ready for appending.
@@ -114,6 +133,16 @@ func OpenNamedSession(projectDirectory, name string) (*Session, []Record, error)
 	}
 
 	sessionPath := filepath.Join(focusDirectory, name+".jsonl")
+
+	if err := focusLinkError(sessionPath); err != nil {
+		return nil, nil, err
+	}
+
+	// A pipe or device would hang the start, or never end.
+	if info, err := os.Lstat(sessionPath); err == nil && !info.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("%s is not a regular file; move it away", sessionPath)
+	}
+
 	data, err := os.ReadFile(sessionPath)
 
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -308,6 +337,10 @@ func (session *Session) Rewind(userMessageNumber int) ([]Record, error) {
 
 // archivedSessions are the paths of this session's archived copies.
 func (session *Session) archivedSessions() ([]string, error) {
+	if err := focusLinkError(filepath.Join(filepath.Dir(session.path), archiveDirectory)); err != nil {
+		return nil, err
+	}
+
 	return filepath.Glob(filepath.Join(filepath.Dir(session.path), archiveDirectory, session.name+"-*.jsonl"))
 }
 
@@ -334,6 +367,10 @@ func (session *Session) WipeArchive() (int, error) {
 		if err := os.Remove(archivedSession); err != nil {
 			return deletedCount, fmt.Errorf("delete archived session: %w", err)
 		}
+	}
+
+	if err := focusLinkError(filepath.Join(focusDirectory, imagesDirectory)); err != nil {
+		return len(archivedSessions), err
 	}
 
 	imageEntries, err := os.ReadDir(filepath.Join(focusDirectory, imagesDirectory))
@@ -376,6 +413,10 @@ func imagesInSessions(focusDirectory string) (map[string]bool, error) {
 	images := map[string]bool{}
 
 	for _, sessionPath := range append(current, archived...) {
+		if err := focusLinkError(sessionPath); err != nil {
+			return nil, err
+		}
+
 		data, err := os.ReadFile(sessionPath)
 
 		if err != nil {
@@ -403,6 +444,10 @@ func imagesInSessions(focusDirectory string) (map[string]bool, error) {
 // exists. Sessions and removed skills are kept there.
 func newArchivePath(projectDirectory, prefix, suffix string) (string, error) {
 	archivePath := filepath.Join(projectDirectory, focusDirectoryName, archiveDirectory)
+
+	if err := focusLinkError(archivePath); err != nil {
+		return "", err
+	}
 
 	if err := os.MkdirAll(archivePath, 0o755); err != nil {
 		return "", fmt.Errorf("create %s: %w", archivePath, err)
@@ -483,11 +528,11 @@ func eventsFromRecords(records []Record) []Event {
 			switch record.Role {
 			case "assistant":
 				for _, call := range record.ToolCalls {
-					events = append(events, Event{Type: "tool_call", ID: call.ID, Tool: call.Name, Args: call.Arguments, Parent: record.Parent})
+					events = append(events, Event{Type: "tool_call", ID: call.ID, Tool: call.Name, Args: call.Arguments, Parent: record.Parent, Call: callView(call)})
 				}
 
 			case "tool":
-				events = append(events, Event{Type: "tool_result", ID: record.ToolCallID, Text: record.Content, Parent: record.Parent, Images: record.Images})
+				events = append(events, Event{Type: "tool_result", ID: record.ToolCallID, Text: record.Content, Parent: record.Parent, Images: record.Images, Display: record.Display})
 			}
 
 			continue
@@ -517,11 +562,11 @@ func eventsFromRecords(records []Record) []Event {
 			}
 
 			for _, call := range record.ToolCalls {
-				events = append(events, Event{Type: "tool_call", ID: call.ID, Tool: call.Name, Args: call.Arguments, Time: record.Time})
+				events = append(events, Event{Type: "tool_call", ID: call.ID, Tool: call.Name, Args: call.Arguments, Time: record.Time, Call: callView(call)})
 			}
 
 		case "tool":
-			events = append(events, Event{Type: "tool_result", ID: record.ToolCallID, Text: record.Content, Images: record.Images, Time: record.Time})
+			events = append(events, Event{Type: "tool_result", ID: record.ToolCallID, Text: record.Content, Images: record.Images, Time: record.Time, Display: record.Display})
 
 		case "continue":
 			events = append(events, Event{Type: "continue", Time: record.Time})

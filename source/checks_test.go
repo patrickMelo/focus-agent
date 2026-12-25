@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -64,13 +65,16 @@ func TestGuessToolName(test *testing.T) {
 }
 
 func TestCheckArguments(test *testing.T) {
-	read := findTool("focus__read")
+	// focus__read as it was before the library, as checkArguments still
+	// checks the tools outside it.
+	read := &Tool{Name: "focus__read", Schema: json.RawMessage(`{"type":"function","function":{"name":"focus__read","parameters":{"type":"object","properties":{
+		"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}}`)}
 
 	if _, err := checkArguments(read, `{"file_path":"a.go"}`); err == nil || !strings.Contains(err.Error(), "no argument file_path; focus__read takes limit, offset, path") {
 		test.Errorf("an unknown argument: %v", err)
 	}
 
-	if _, err := checkArguments(findTool("focus__edit"), `{"path":"a.go","old_string":"x"}`); err == nil || !strings.Contains(err.Error(), "needs new_string") {
+	if _, err := checkArguments(read, `{"offset":2}`); err == nil || !strings.Contains(err.Error(), "needs path") {
 		test.Errorf("a missing argument: %v", err)
 	}
 
@@ -91,7 +95,7 @@ func TestCheckArguments(test *testing.T) {
 		test.Errorf("null numbers: %s, %v", arguments, err)
 	}
 
-	if _, err := checkArguments(findTool("focus__read"), `{"offset":null}`); err == nil || !strings.Contains(err.Error(), "needs path") {
+	if _, err := checkArguments(read, `{"offset":null}`); err == nil || !strings.Contains(err.Error(), "needs path") {
 		test.Errorf("a missing path among nulls: %v", err)
 	}
 
@@ -108,7 +112,7 @@ func TestEditNeedsRead(test *testing.T) {
 	edit := ToolCall{ID: "edit", Name: "focus__edit", Arguments: `{"path":"notes.md","old_string":"one","new_string":"two"}`}
 	results := runCalls(test, agent, edit)
 
-	if !strings.Contains(results[0], "read notes.md with focus__read before") {
+	if !strings.Contains(results[0], "notes.md was not read") {
 		test.Errorf("an unread file was edited: %q", results[0])
 	}
 
@@ -133,17 +137,17 @@ func TestEditNeedsRead(test *testing.T) {
 		test.Errorf("a file changed outside was edited: %q", results[0])
 	}
 
-	// A call that never ran, skipped, denied or stopped, does not count
-	// as a read, though its result is no error.
+	// A file only listed is not read. The refusal comes before the user
+	// would be asked.
 	writeTestFile(test, directory, "old.md", "old\n")
-	oldWrite := ToolCall{Name: "focus__write", Arguments: `{"path":"old.md","content":"new"}`}
+	results = runCalls(test, agent, ToolCall{ID: "list", Name: "focus__list", Arguments: `{}`}, ToolCall{ID: "write-old", Name: "focus__write", Arguments: `{"path":"old.md","content":"new"}`})
 
-	for _, result := range []string{untrustedToolResult, deniedResult, stoppedResult, skippedResult} {
-		agent.noteCall(oldWrite, result, "")
+	if !strings.Contains(results[1], "old.md was not read") || readTestFile(test, directory, "old.md") != "old\n" {
+		test.Errorf("an unread file was replaced: %q", results[1])
+	}
 
-		if refusal := agent.unreadFileResult(oldWrite, ""); !strings.Contains(refusal, "read old.md") {
-			test.Errorf("after %q the file counts as read: %q", result, refusal)
-		}
+	if _, _, refusal := agent.checkCall(ToolCall{Name: "focus__write", Arguments: `{"path":"old.md","content":"new"}`}, ""); !strings.Contains(refusal, "To read it, call focus__read with path") {
+		test.Errorf("checkCall lets an unread file be replaced: %q", refusal)
 	}
 
 	// A new file needs no reading.
@@ -155,7 +159,8 @@ func TestEditNeedsRead(test *testing.T) {
 }
 
 // The same call a third time in a row, or after failing twice, is refused
-// without running.
+// without running: by the library for its commands, and by Focus's call log
+// for the tools outside it.
 func TestRepeatedCalls(test *testing.T) {
 	agent, directory := newCheckedAgent(test)
 	writeTestFile(test, directory, "notes.md", "one\n")
@@ -163,14 +168,14 @@ func TestRepeatedCalls(test *testing.T) {
 	read := ToolCall{Name: "focus__read", Arguments: `{"path":"notes.md"}`}
 	results := runCalls(test, agent, read, read, read)
 
-	if strings.HasPrefix(results[1], "Error") || !strings.Contains(results[2], "times in a row") {
+	if strings.HasPrefix(results[1], "Error") || !strings.Contains(results[2], "already answered 2 times") {
 		test.Errorf("results %q", results)
 	}
 
 	// Another look in between does not make it fine: nothing changed.
 	results = runCalls(test, agent, ToolCall{Name: "focus__list", Arguments: `{}`}, read)
 
-	if !strings.Contains(results[1], "times in this turn") {
+	if !strings.Contains(results[1], "already answered 2 times") {
 		test.Errorf("a read after a list: %q", results[1])
 	}
 
@@ -188,11 +193,19 @@ func TestRepeatedCalls(test *testing.T) {
 		test.Errorf("a call that keeps failing: %q", results[4])
 	}
 
-	// runTurn clears the call logs, so a new turn starts over.
+	// A new turn starts over.
 	agent.callLogs = nil
+	agent.startConversations()
 
 	if results = runCalls(test, agent, missing); strings.Contains(results[0], "already failed") {
 		test.Errorf("a new turn: %q", results[0])
+	}
+
+	// Focus's own log refuses the same shell command a third time in a row.
+	shell := ToolCall{Name: "focus__shell", Arguments: `{"command":"echo same"}`}
+
+	if results = runCalls(test, agent, shell, shell, shell); !strings.Contains(results[2], "times in a row") {
+		test.Errorf("a shell command again and again: %q", results)
 	}
 }
 

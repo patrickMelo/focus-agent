@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	tools "github.com/patrickMelo/focus-tools/package"
 )
 
 const (
@@ -47,7 +49,7 @@ var errBusy = errors.New("a turn is already running")
 // Only the active profile's agent reaches the pages.
 type Event struct {
 	Type        string `json:"type"`
-	Enabled     bool   `json:"enabled,omitempty"` // folder, trust, prompts and archive
+	Enabled     bool   `json:"enabled,omitempty"` // folder, trust, prompts, archive, and an approval answer
 	Text        string `json:"text,omitempty"`    // text, reasoning, summary, tool_result, model, project, error
 	ID          string `json:"id,omitempty"`      // tool call id
 	Tool        string `json:"tool,omitempty"`
@@ -78,13 +80,15 @@ type Event struct {
 	Time     int64 `json:"time,omitempty"`
 	Duration int64 `json:"duration,omitempty"`
 
-	Parts      *ContextParts     `json:"parts,omitempty"`       // usage, compaction, context_parts
-	Stats      *SessionStats     `json:"stats,omitempty"`       // session_stats only
-	Images     []ImageRef        `json:"images,omitempty"`      // user and tool_result
-	Progress   *PromptProgress   `json:"progress,omitempty"`    // progress: with Parent for a subagent, Text "compaction" for a compaction
-	Appearance *Appearance       `json:"appearance,omitempty"`  // appearance only
-	MCP        []MCPServerStatus `json:"mcp,omitempty"`         // mcp only
-	MCPTrusted bool              `json:"mcp_trusted,omitempty"` // mcp only: the servers connect by themselves on this machine
+	Parts      *ContextParts      `json:"parts,omitempty"`       // usage, compaction, context_parts
+	Stats      *SessionStats      `json:"stats,omitempty"`       // session_stats only
+	Images     []ImageRef         `json:"images,omitempty"`      // user and tool_result
+	Display    *tools.Display     `json:"display,omitempty"`     // tool_result of a built-in command: what the page shows of it
+	Call       *tools.Description `json:"call,omitempty"`        // tool_call of a built-in command: what the page shows of it
+	Progress   *PromptProgress    `json:"progress,omitempty"`    // progress: with Parent for a subagent, Text "compaction" for a compaction
+	Appearance *Appearance        `json:"appearance,omitempty"`  // appearance only
+	MCP        []MCPServerStatus  `json:"mcp,omitempty"`         // mcp only
+	MCPTrusted bool               `json:"mcp_trusted,omitempty"` // mcp only: the servers connect by themselves on this machine
 
 	BuiltInTools []ToolInfo          `json:"built_in_tools,omitempty"` // tools only: every built-in tool, for the Tools page
 	Fetch        *FetchConfig        `json:"fetch,omitempty"`          // fetch only
@@ -200,12 +204,14 @@ type Agent struct {
 	// turn keeps the tools it started with, and refuses the others.
 	disabledTools atomic.Pointer[[]string]
 
-	// What the model did with its calls in this turn, by conversation, and
-	// the files it has seen in their current state: see checks.go. Read
-	// files are forgotten when the history no longer holds them, after a
-	// compaction or another session.
-	callLogs  map[string]*callLog
-	seenFiles map[string]fileStamp
+	// What the model did with its calls to tools outside the library in
+	// this turn, by conversation: see checks.go. The files it has read are
+	// in its conversation, below.
+	callLogs map[string]*callLog
+
+	// What each conversation was told and shown by the built-in commands,
+	// for the tools library: see commands.go.
+	conversations map[string]*tools.Conversation
 }
 
 // NewAgent continues the session described by records, which is empty for a
@@ -238,7 +244,7 @@ func (agent *Agent) loadRecords(records []Record) {
 		agent.countRecord(record)
 	}
 
-	agent.seenFiles = nil
+	agent.conversations = nil
 	agent.imageURLs = nil
 	agent.history, agent.summary = buildHistory(records)
 	agent.count.tokens = 0
@@ -679,6 +685,7 @@ func (agent *Agent) runTurn(ctx context.Context, firstRecord Record, toggles Tog
 
 	agent.prepareRun(ctx)
 	agent.callLogs = nil
+	agent.startConversations()
 	agent.pendingSwitch.Store(nil)
 	toggles = agent.usableToggles(toggles)
 	agent.turnToggles = toggles
@@ -807,7 +814,7 @@ func (agent *Agent) runTools(ctx context.Context, calls []ToolCall, parent strin
 			return false
 		}
 
-		agent.emit(Event{Type: "tool_call", ID: call.ID, Tool: call.Name, Args: call.Arguments, Parent: parent})
+		agent.emit(Event{Type: "tool_call", ID: call.ID, Tool: call.Name, Args: call.Arguments, Parent: parent, Call: callView(call)})
 
 		if agent.isToolDisabled(call.Name) {
 			agent.addResult(call, fmt.Sprintf(disabledToolResult, call.Name), parent)
@@ -832,7 +839,7 @@ func (agent *Agent) runTools(ctx context.Context, calls []ToolCall, parent strin
 			continue
 		}
 
-		checkedCall, refusal := agent.checkCall(call, parent)
+		checkedCall, prepared, refusal := agent.checkCall(call, parent)
 
 		if refusal != "" {
 			agent.addResult(call, refusal, parent)
@@ -864,8 +871,12 @@ func (agent *Agent) runTools(ctx context.Context, calls []ToolCall, parent strin
 		} else if endResult := agent.waitForApproval(ctx, call, parent); endResult != "" {
 			agent.addResult(call, endResult, parent)
 		} else {
+			// An image is read here, as only the agent knows whether the model
+			// can see; text goes to the library.
 			if result, images, isImage := agent.readImageFile(call); isImage {
 				agent.addResult(call, result, parent, images...)
+			} else if prepared != nil {
+				agent.addOutput(call, runBuiltinCommand(ctx, agent.directory, *prepared, agent.commandCaller(parent)), parent)
 			} else {
 				agent.addResult(call, runTool(ctx, agent.directory, call), parent)
 			}
@@ -887,7 +898,7 @@ func (agent *Agent) runTools(ctx context.Context, calls []ToolCall, parent strin
 // reply is only valid with one result per call.
 func (agent *Agent) skipCalls(calls []ToolCall, parent string) {
 	for _, skippedCall := range calls {
-		agent.emit(Event{Type: "tool_call", ID: skippedCall.ID, Tool: skippedCall.Name, Args: skippedCall.Arguments, Parent: parent})
+		agent.emit(Event{Type: "tool_call", ID: skippedCall.ID, Tool: skippedCall.Name, Args: skippedCall.Arguments, Parent: parent, Call: callView(skippedCall)})
 		agent.addResult(skippedCall, skippedResult, parent)
 	}
 }
@@ -897,6 +908,13 @@ func (agent *Agent) skipCalls(calls []ToolCall, parent string) {
 // may run, or the result to record in its place when the user denied it or
 // stopped the turn.
 func (agent *Agent) waitForApproval(ctx context.Context, call ToolCall, parent string) string {
+	// The owner's instructions change only with the user's yes, also
+	// through a tool that otherwise runs without asking, such as one of an
+	// MCP server set not to ask.
+	if changesInstructions(agent.directory, call) {
+		return agent.ask(ctx, call, parent, "")
+	}
+
 	if !needsApproval(agent.directory, call) {
 		return ""
 	}
@@ -932,6 +950,8 @@ func (agent *Agent) ask(ctx context.Context, call ToolCall, parent, note string)
 				continue
 			}
 
+			agent.emit(Event{Type: "approval_answered", ID: call.ID, Parent: parent, Enabled: answer.isAllowed})
+
 			if !answer.isAllowed {
 				return deniedResult
 			}
@@ -945,7 +965,23 @@ func (agent *Agent) ask(ctx context.Context, call ToolCall, parent, note string)
 }
 
 func (agent *Agent) addResult(call ToolCall, result, parent string, images ...ImageRef) {
+	agent.addResultWith(call, result, parent, nil, images)
+}
+
+// maxDisplayBytes is the most a record keeps of what the page shows of a
+// result, which holds all of it, not only the page the model saw: a long
+// file read would otherwise fill the session.
+const maxDisplayBytes = 256 << 10
+
+// addOutput adds the result of a built-in command, with what the page
+// shows of it, which is saved so that a reloaded page shows the same.
+func (agent *Agent) addOutput(call ToolCall, output tools.Output, parent string) {
+	display := output.Display().Cut(maxDisplayBytes)
+	agent.addResultWith(call, output.Text, parent, &display, nil)
+}
+
+func (agent *Agent) addResultWith(call ToolCall, result, parent string, display *tools.Display, images []ImageRef) {
 	agent.noteCall(call, result, parent)
-	agent.emit(Event{Type: "tool_result", ID: call.ID, Text: result, Parent: parent, Images: images})
-	agent.record(Record{Message: Message{Role: "tool", ToolCallID: call.ID, Content: result, Images: images}, Parent: parent})
+	agent.emit(Event{Type: "tool_result", ID: call.ID, Text: result, Parent: parent, Images: images, Display: display})
+	agent.record(Record{Message: Message{Role: "tool", ToolCallID: call.ID, Content: result, Images: images}, Parent: parent, Display: display})
 }

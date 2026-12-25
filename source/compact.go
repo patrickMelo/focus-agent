@@ -447,7 +447,7 @@ func (agent *Agent) compact(ctx context.Context, wholeConversation bool) (bool, 
 	keepsTurn := compaction.Content != "" && compaction.KeepFrom < len(agent.records)
 
 	agent.record(compaction)
-	agent.seenFiles = nil
+	agent.conversations[""].Forget()
 	agent.count.tokens = compactedTokens
 	// The recorded compaction gives the history and summary just measured.
 	agent.count.bytes = compactedBytes

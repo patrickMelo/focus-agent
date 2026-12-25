@@ -103,6 +103,11 @@ func configPathIn(projectDirectory string) string {
 // other keys as they are, the ones Focus does not know included.
 func saveConfigKey(projectDirectory, key string, value any) error {
 	configPath := configPathIn(projectDirectory)
+
+	if err := focusLinkError(configPath); err != nil {
+		return err
+	}
+
 	storedKeys := map[string]json.RawMessage{}
 	data, err := os.ReadFile(configPath)
 
@@ -114,6 +119,11 @@ func saveConfigKey(projectDirectory, key string, value any) error {
 		if err := json.Unmarshal(data, &storedKeys); err != nil {
 			return fmt.Errorf("parse %s: %w", configPath, err)
 		}
+	}
+
+	// A file holding null leaves no map to add to.
+	if storedKeys == nil {
+		storedKeys = map[string]json.RawMessage{}
 	}
 
 	valueData, err := json.Marshal(value)
@@ -133,8 +143,17 @@ func saveConfigKey(projectDirectory, key string, value any) error {
 		return err
 	}
 
+	// The file holds the trust and every setting: a write cut short would
+	// lose them all and stop the next start.
+	if info, err := os.Stat(configPath); err == nil {
+		return replaceFile(configPath, append(data, '\n'), info.Mode().Perm())
+	}
+
 	return os.WriteFile(configPath, append(data, '\n'), 0o644)
 }
+
+// version is Focus's own version, shown on the page and at start.
+const version = "v1.1"
 
 const defaultServerURL = "http://127.0.0.1:8080"
 
@@ -144,6 +163,11 @@ func loadConfig(projectDirectory string) (Config, error) {
 	config := Config{ServerURL: defaultServerURL, Listen: "127.0.0.1:7878", Fetch: FetchConfig{CacheMegabytes: defaultCacheMegabytes}, Images: ImagesConfig{MaxSide: defaultImageMaxSide}, Limits: defaultLimits()}
 	config.Appearance = config.Appearance.withDefaults()
 	configPath := configPathIn(projectDirectory)
+
+	if err := focusLinkError(configPath); err != nil {
+		return config, err
+	}
+
 	data, err := os.ReadFile(configPath)
 
 	if errors.Is(err, os.ErrNotExist) {
@@ -822,7 +846,7 @@ func (app *App) settingEvents() []Event {
 	limits := app.config.Limits
 	approvalConfig := ApprovalConfig{Allow: slices.Clone(app.config.Approval.Allow)}
 
-	events := []Event{{Type: "project", Text: shortenHome(app.directory)}, {Type: "folder", Enabled: app.isInitialized}, app.profilesEvent(), app.modelStatusEvent(), {Type: "trust", Enabled: app.isProjectTrusted}, app.promptsEvent(), app.agent.ToolsEvent(), {Type: "fetch", Fetch: &fetchConfig}, {Type: "images", ImagesConfig: &imagesConfig}, {Type: "limits", Limits: &limits}, app.connectionEvent(), {Type: "appearance", Appearance: &appearance}, {Type: "toggles", Toggles: &toggles}, {Type: "approval", Approval: &approvalConfig}, mcpServers.StatusEvent(), skillStore.StatusEvent()}
+	events := []Event{{Type: "version", Text: version}, {Type: "project", Text: shortenHome(app.directory)}, {Type: "folder", Enabled: app.isInitialized}, app.profilesEvent(), app.modelStatusEvent(), {Type: "trust", Enabled: app.isProjectTrusted}, app.promptsEvent(), app.agent.ToolsEvent(), {Type: "fetch", Fetch: &fetchConfig}, {Type: "images", ImagesConfig: &imagesConfig}, {Type: "limits", Limits: &limits}, app.connectionEvent(), {Type: "appearance", Appearance: &appearance}, {Type: "toggles", Toggles: &toggles}, {Type: "approval", Approval: &approvalConfig}, mcpServers.StatusEvent(), skillStore.StatusEvent()}
 
 	return append(events, app.agent.SettingEvents()...)
 }
@@ -1936,7 +1960,7 @@ func run() error {
 
 	// The link holds the secret that lets a browser in; once in, the page
 	// can be reopened at its plain address until the next reboot.
-	fmt.Printf("Focus is working in %s\nOpen %s\n", directory, access.link())
+	fmt.Printf("Focus %s is working in %s\nOpen %s\n", version, directory, access.link())
 
 	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 		return err

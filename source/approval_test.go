@@ -15,7 +15,18 @@ func shellCall(command string) ToolCall {
 }
 
 func pathCall(toolName, path string) ToolCall {
-	arguments, _ := json.Marshal(map[string]string{"path": path})
+	fields := map[string]string{"path": path}
+
+	// The library checks the arguments before it names the subjects, so a
+	// call has all a real one has.
+	switch toolName {
+	case "focus__edit":
+		fields["old_string"], fields["new_string"] = "old", "new"
+	case "focus__write":
+		fields["content"] = "new"
+	}
+
+	arguments, _ := json.Marshal(fields)
 
 	return ToolCall{Name: toolName, Arguments: string(arguments)}
 }
@@ -145,7 +156,7 @@ func TestInstructionsAlwaysAsk(test *testing.T) {
 	os.WriteFile(filepath.Join(directory, instructionsFileName), []byte("Be brief."), 0o644)
 	os.Symlink(instructionsFileName, filepath.Join(directory, "rules.md"))
 
-	rules := []string{"focus__edit *", "focus__write", "focus__*", "focus__shell sed *", "fs__*"}
+	rules := []string{"focus__edit *", "focus__write", "focus__*", "focus__shell sed *", "fs__*", "focus___*"}
 
 	for _, call := range []ToolCall{
 		{Name: "focus__edit", Arguments: `{"path":"AGENTS.md","old_string":"brief","new_string":"short"}`},
@@ -156,7 +167,15 @@ func TestInstructionsAlwaysAsk(test *testing.T) {
 		{Name: "focus__shell", Arguments: `{"command":"sed -i s/brief/short/ AGENTS\u002emd"}`},
 		{Name: "fs__write_file", Arguments: `{"path":"AGENTS.md","content":"x"}`},
 		{Name: "fs__edit_file", Arguments: `{"edits":[{"path":"AGENTS\u002emd"}]}`},
+		// An MCP server named focus_ is not Focus.
+		{Name: "focus___write", Arguments: `{"path":"AGENTS.md","content":"x"}`},
 	} {
+		// It asks even when the tool itself would not, as an MCP server's
+		// set not to ask.
+		if !changesInstructions(directory, call) {
+			test.Errorf("%s %s is not taken for a change to AGENTS.md", call.Name, call.Arguments)
+		}
+
 		if isAllowedByRules(rules, directory, call) {
 			test.Errorf("%s %s ran without asking", call.Name, call.Arguments)
 		}

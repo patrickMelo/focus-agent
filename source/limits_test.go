@@ -30,16 +30,16 @@ func TestLimitsConfig(test *testing.T) {
 	// A key the file leaves out keeps its default.
 	os.WriteFile(configPathIn(directory), []byte(`{"limits": {"max_rounds": 70}}`), 0o644)
 
-	if config, _ := loadConfig(directory); config.Limits.MaxRounds != 70 || config.Limits.Temperature != nil || config.Limits.ReadLines != 500 {
+	if config, _ := loadConfig(directory); config.Limits.MaxRounds != 70 || config.Limits.Temperature != nil || config.Limits.OutputKB != 8 {
 		test.Errorf("a partial key loaded as %+v", config.Limits)
 	}
 
 	// A bad value falls back on its own; the others are kept.
 	tooHot := 9.0
 	broken := saved
-	broken.ReadLines, broken.Temperature = 3, &tooHot
+	broken.OutputKB, broken.Temperature = 1, &tooHot
 
-	if loaded := broken.withDefaults(); loaded.ReadLines != 500 || loaded.Temperature != nil || loaded.MaxRounds != 120 {
+	if loaded := broken.withDefaults(); loaded.OutputKB != 8 || loaded.Temperature != nil || loaded.MaxRounds != 120 {
 		test.Errorf("invalid values were kept: %+v", loaded)
 	}
 
@@ -70,7 +70,7 @@ func TestHandleLimits(test *testing.T) {
 
 	agent := NewAgent(nil, directory, "prompt", nil, nil, func(Event) {})
 	app := &App{directory: directory, hub: NewHub(""), agent: agent, agents: map[string]*Agent{buildProfile: agent}}
-	body := `{"max_rounds": 30, "subagent_rounds": 10, "compact_at": 60, "temperature": 0.7, "reply_tokens": 4096, "shell_timeout": 600, "output_kb": 4, "read_lines": 200, "search_results": 5, "mcp_start_timeout": 30, "mcp_call_timeout": 300}`
+	body := `{"max_rounds": 30, "subagent_rounds": 10, "compact_at": 60, "temperature": 0.7, "reply_tokens": 4096, "shell_timeout": 600, "output_kb": 4, "search_results": 5, "mcp_start_timeout": 30, "mcp_call_timeout": 300}`
 
 	recorder := httptest.NewRecorder()
 	app.handleLimits(recorder, httptest.NewRequest("POST", "/limits", strings.NewReader(body)))
@@ -79,7 +79,7 @@ func TestHandleLimits(test *testing.T) {
 		test.Errorf("code %d, limits %+v", recorder.Code, currentLimits())
 	}
 
-	if outputLimit() != 4096 || shellTimeout() != 10*time.Minute || currentLimits().ReadLines != 200 || currentLimits().SearchResults != 5 {
+	if outputLimit() != 4096 || shellTimeout() != 10*time.Minute || currentLimits().SearchResults != 5 {
 		test.Errorf("tool limits: output %d, shell %v", outputLimit(), shellTimeout())
 	}
 
